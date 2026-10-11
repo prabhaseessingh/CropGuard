@@ -197,9 +197,18 @@ export async function getFarmProfiles() {
 export const saveInputUsage = (d) => saveRecord('inputUsage', 'input', d);
 export const getInputUsageByFarm = (farmId) => getByFarm('inputUsage', farmId);
  
-// Residue logs: { farmId, residueType, quantity, unit, disposal, date }
+// Residue logs: { farmId, residueType, quantity, unit, disposal, date, calculationData }
 export const saveResidueLog = (d) => saveRecord('residueLogs', 'residue', d);
 export const getResidueLogsByFarm = (farmId) => getByFarm('residueLogs', farmId);
+export async function getAllResidueLogs() {
+  const db = await initDB();
+  const all = await db.getAll('residueLogs');
+  return all.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+export async function deleteResidueLog(clientId) {
+  const db = await initDB();
+  return db.delete('residueLogs', clientId);
+}
  
 // Circularity metrics: { farmId, score, subScores, date }
 export const saveCircularityMetric = (d) => saveRecord('circularityMetrics', 'metric', d);

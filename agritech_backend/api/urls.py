@@ -10,7 +10,9 @@ from .views import (
     RiskScoreViewSet,
     PredictView,
     RiskScoreView,
-    DiseaseOutbreakView
+    DiseaseOutbreakView,
+    ResidueCalculatorView,
+    ResidueCropsView,
 )
 
 router = DefaultRouter()
@@ -34,6 +36,7 @@ urlpatterns = router.urls + [
     path(
         "risk-score/<int:farm_id>/<str:disease>/",
         RiskScoreView.as_view()
-    
     ),
+    path("residue/calculate/", ResidueCalculatorView.as_view(), name="residue_calculate"),
+    path("residue/crops/", ResidueCropsView.as_view(), name="residue_crops"),
 ]

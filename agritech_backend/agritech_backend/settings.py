@@ -97,21 +97,31 @@ WSGI_APPLICATION = 'agritech_backend.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.mysql',
-        'NAME': 'defaultdb',
-        'USER': 'avnadmin',
-        'PASSWORD': os.environ.get('DB_PASSWORD'),
-        'HOST': 'mysql-1ee70929-gurshankaur2006-c1f7.c.aivencloud.com',
-        'PORT': '27587',
-        'OPTIONS': {
-            'ssl': {
-                'ssl_mode': 'REQUIRED',
-            },
-        },
+import sys
+
+if 'test' in sys.argv or os.environ.get('USE_SQLITE') == '1':
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': 'defaultdb',
+            'USER': 'avnadmin',
+            'PASSWORD': os.environ.get('DB_PASSWORD'),
+            'HOST': 'mysql-1ee70929-gurshankaur2006-c1f7.c.aivencloud.com',
+            'PORT': '27587',
+            'OPTIONS': {
+                'ssl': {
+                    'ssl_mode': 'REQUIRED',
+                },
+            },
+        }
+    }
 
 
 # Password validation
@@ -197,3 +207,6 @@ REST_FRAMEWORK = {
         "otp_verify": "30/hour",
     },
 }
+
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+

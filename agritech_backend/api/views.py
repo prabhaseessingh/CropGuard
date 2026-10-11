@@ -208,3 +208,53 @@ class DiseaseOutbreakView(views.APIView):
             "outbreaks": list(outbreaks),
             "message": "Outbreak data retrieved successfully"
         })
+
+
+from rest_framework.permissions import AllowAny
+from residue_engine.crop_residue_calculator import (
+    calculate_crop_residue_all,
+    CROP_AGRONOMIC_PROFILES,
+)
+
+
+class ResidueCalculatorView(views.APIView):
+    """
+    API endpoint for calculating crop residue biomass and 3-stream valorization
+    (Composting, Mulching, Biochar).
+    """
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        try:
+            payload = request.data
+            result = calculate_crop_residue_all(payload)
+            return response.Response(result, status=status.HTTP_200_OK)
+        except Exception as e:
+            return response.Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class ResidueCropsView(views.APIView):
+    """
+    Returns available crops, default RPRs, moisture baselines, and agronomic profiles.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        crops = [
+            {
+                "key": key,
+                "name": data["name"],
+                "scientific_name": data["scientific_name"],
+                "residue_name": data["residue_name"],
+                "default_rpr": data["default_rpr"],
+                "default_moisture_pct": round(data["default_moisture"] * 100, 1),
+                "default_collectable_pct": round(data["default_collectable"] * 100, 1),
+                "typical_yield_t_ha": data["typical_yield_t_ha"],
+                "disease_types": data.get("disease_types", []),
+            }
+            for key, data in CROP_AGRONOMIC_PROFILES.items()
+        ]
+        return response.Response({"crops": crops}, status=status.HTTP_200_OK)
