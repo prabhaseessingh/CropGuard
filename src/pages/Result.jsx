@@ -1,22 +1,46 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { getRecentPredictions, savePrediction } from '../db/indexedDB'
+import { getCachedRiskScores, getRecentPredictions, savePrediction } from '../db/indexedDB'
 import { submitPredictionFeedback } from '../services/api'
-import { getDiseaseTreatment } from '../services/diseaseGuide'
+import { getRiceRemedyPlan, normalizeRiceDiseaseLabel } from '../services/riceRemedies'
 import Icon from '../components/Icon'
 
 function Result() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [prediction, setPrediction] = useState(null);
   const [loading, setLoading] = useState(true);
   const [feedbackGiven, setFeedbackGiven] = useState(false);
+  const [riskScores, setRiskScores] = useState([]);
+  const [loadError, setLoadError] = useState('');
+  const [riskLoadFailed, setRiskLoadFailed] = useState(false);
 
   useEffect(() => {
-    getRecentPredictions(1).then(([latest]) => {
-      setPrediction(latest || null);
+    let active = true;
+    async function loadResult() {
+      const [predictionResult, riskResult] = await Promise.allSettled([
+        getRecentPredictions(1),
+        getCachedRiskScores(),
+      ]);
+      if (!active) return;
+
+      if (predictionResult.status === 'fulfilled') {
+        setPrediction(predictionResult.value[0] || null);
+      } else {
+        setLoadError(predictionResult.reason instanceof Error
+          ? predictionResult.reason.message
+          : 'The saved scan could not be loaded.');
+      }
+
+      if (riskResult.status === 'fulfilled') {
+        setRiskScores(riskResult.value);
+      } else {
+        setRiskLoadFailed(true);
+      }
       setLoading(false);
-    });
+    }
+    loadResult();
+    return () => { active = false; };
   }, []);
 
   async function giveFeedback(wasCorrect) {
@@ -33,6 +57,18 @@ function Result() {
   }
 
   if (loading) return <div className="page page-enter" />;
+
+  if (loadError) {
+    return (
+      <div className="page page-enter">
+        <h1>{t('result_title')}</h1>
+        <div className="quality-warning" role="alert">{loadError}</div>
+        <Link to="/camera" className="btn btn-primary" style={{ textDecoration: 'none', marginTop: '1rem' }}>
+          {t('go_to_scan')}
+        </Link>
+      </div>
+    );
+  }
 
   if (!prediction) {
     return (
@@ -76,7 +112,16 @@ function Result() {
     );
   }
 
-  const localizedTreatment = getDiseaseTreatment(i18n.language, prediction.diseaseLabel) || prediction.treatment;
+  const riceDisease = normalizeRiceDiseaseLabel(prediction.diseaseLabel);
+  const diseaseRisk = riceDisease && riskScores.find((risk) => (
+    normalizeRiceDiseaseLabel(risk.disease) === riceDisease
+  ));
+  const remedyPlan = riceDisease
+    ? getRiceRemedyPlan(
+      prediction.diseaseLabel,
+      diseaseRisk?.band || diseaseRisk?.risk_band || diseaseRisk?.riskLevel || diseaseRisk?.riskBand,
+    )
+    : null;
 
   return (
     <div className="page page-enter">
@@ -106,10 +151,57 @@ function Result() {
         </div>
       )}
 
-      <div className="card">
-        <div className="card-label">{t('recommended_treatment')}</div>
-        <p style={{ marginTop: '0.4rem' }}>{localizedTreatment}</p>
-      </div>
+      {remedyPlan ? (
+        <section className="rice-remedy-section" aria-labelledby="rice-remedy-title">
+          <div className="rice-remedy-heading">
+            <div className="rice-remedy-heading-copy">
+              <span className="rice-remedy-kicker"><Icon name="leaf" size={16} /> {t('rice_low_input_kicker')}</span>
+              <h2 id="rice-remedy-title">{t('recommended_treatment')}</h2>
+              <p>{t(`disease_${remedyPlan.disease}`, { defaultValue: remedyPlan.disease.replaceAll('_', ' ') })}</p>
+            </div>
+            <span className={`rice-risk-chip rice-risk-${remedyPlan.riskLevel}`}>
+              {remedyPlan.riskLevel === 'unknown'
+                ? t('rice_risk_unknown')
+                : t(`risk_band_${remedyPlan.riskLevel}`, { defaultValue: remedyPlan.riskLevel })}
+            </span>
+          </div>
+
+          {riskLoadFailed && (
+            <p className="rice-risk-load-warning" role="status">{t('rice_risk_load_error')}</p>
+          )}
+
+          <div className="rice-urgency-card">
+            <Icon name={remedyPlan.riskLevel === 'critical' || remedyPlan.riskLevel === 'high' ? 'alert' : 'info'} size={19} />
+            <p>{remedyPlan.urgency}</p>
+          </div>
+
+          <div className="rice-action-list">
+            {remedyPlan.actions.map((action, index) => (
+              <article className="rice-action-card" key={`${remedyPlan.disease}-${index}`}>
+                <span className="rice-action-number">{index + 1}</span>
+                <div>
+                  <span className="rice-action-label">{t('rice_field_action')}</span>
+                  <p>{action}</p>
+                </div>
+              </article>
+            ))}
+            <article className="rice-action-card rice-biological-card">
+              <span className="rice-action-icon"><Icon name="leaf" size={19} /></span>
+              <div>
+                <span className="rice-action-label">{t('rice_low_input_option')}</span>
+                <p>{remedyPlan.lowInputOption}</p>
+              </div>
+            </article>
+          </div>
+
+          <p className="rice-remedy-safety"><Icon name="info" size={15} /> {t('rice_remedy_safety')}</p>
+        </section>
+      ) : (
+        <div className="model-readiness-warning" role="note">
+          <Icon name="alert" size={18} />
+          <p>{t('rice_remedy_model_mismatch')}</p>
+        </div>
+      )}
 
       {!feedbackGiven ? (
         <div style={{ display: 'flex', gap: '0.6rem', marginTop: '1rem' }}>
