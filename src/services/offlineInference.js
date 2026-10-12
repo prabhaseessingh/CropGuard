@@ -25,19 +25,26 @@ function loadImage(dataUrl) {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('The captured image could not be prepared for offline analysis.'));
+    image.onerror = () => reject(new Error('The selected image could not be prepared for offline analysis.'));
     image.src = dataUrl;
   });
 }
 
 function imageToTensor(image) {
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  if (!sourceWidth || !sourceHeight) {
+    throw new Error('The selected image has no readable dimensions.');
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = IMAGE_SIZE;
   canvas.height = IMAGE_SIZE;
   const context = canvas.getContext('2d', { willReadFrequently: true });
-  const cropSize = Math.min(image.naturalWidth || image.width, image.naturalHeight || image.height);
-  const cropX = ((image.naturalWidth || image.width) - cropSize) / 2;
-  const cropY = ((image.naturalHeight || image.height) - cropSize) / 2;
+  if (!context) throw new Error('This browser could not resize the image for offline analysis.');
+  const cropSize = Math.min(sourceWidth, sourceHeight);
+  const cropX = (sourceWidth - cropSize) / 2;
+  const cropY = (sourceHeight - cropSize) / 2;
   context.drawImage(image, cropX, cropY, cropSize, cropSize, 0, 0, IMAGE_SIZE, IMAGE_SIZE);
   const imageData = context.getImageData(0, 0, IMAGE_SIZE, IMAGE_SIZE);
   const { data } = imageData;
@@ -73,6 +80,9 @@ async function getSession() {
   if (!sessionPromise) {
     sessionPromise = ort.InferenceSession.create(MODEL_URL, {
       executionProviders: ['wasm'],
+    }).catch((error) => {
+      sessionPromise = null;
+      throw error;
     });
   }
   return sessionPromise;
@@ -80,6 +90,9 @@ async function getSession() {
 
 export async function predictDiseaseOffline(dataUrls, onProgress = () => {}) {
   const images = Array.isArray(dataUrls) ? dataUrls : [dataUrls];
+  if (images.length === 0 || images.some((image) => typeof image !== 'string' || !image)) {
+    throw new TypeError('At least one valid image is required for offline analysis.');
+  }
   onProgress(5, 'Loading the offline model');
   const session = await getSession();
   const inputName = session.inputNames[0];
@@ -101,6 +114,9 @@ export async function predictDiseaseOffline(dataUrls, onProgress = () => {}) {
     onProgress(25 + Math.round((index / images.length) * 55), 'Reading leaf features');
     const output = await session.run({ [inputName]: tensor });
     const outputTensor = output[session.outputNames[0]];
+    if (!outputTensor?.data) {
+      throw new Error('The offline model did not return a readable result.');
+    }
     const scores = Array.from(outputTensor.data).slice(0, CLASS_NAMES.length);
     if (scores.length !== CLASS_NAMES.length || scores.some((score) => !Number.isFinite(score))) {
       throw new Error('The offline model returned an unexpected result.');

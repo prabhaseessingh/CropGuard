@@ -5,10 +5,8 @@ import { getRecentPredictions, savePrediction } from '../db/indexedDB'
 import { predictDiseaseOffline } from '../services/offlineInference'
 import Icon from '../components/Icon'
 
-const TOTAL_SHOTS = 3;
-// Below this, a shot is flagged as likely blurry. Tuned by eye against a
-// handful of sharp vs. deliberately-blurred test photos -- retune once
-// Akshar has real field images to check this against.
+const MAX_IMAGES = 3;
+const MAX_IMAGE_EDGE = 1600;
 const BLUR_VARIANCE_THRESHOLD = 18;
 
 function formatTime(iso) {
@@ -18,21 +16,13 @@ function formatTime(iso) {
   });
 }
 
-/**
- * Lightweight, dependency-free blur estimate: downsamples the frame, converts
- * to grayscale, and measures how much pixel-to-pixel variation exists. Sharp,
- * in-focus leaf texture has high variation; a blurry photo is smoother and
- * scores lower. This is a real (if simple) stand-in for the Laplacian-variance
- * quality gate discussed in the implementation plan -- not a full computer-
- * vision library, but enough to catch an obviously unusable photo before it's
- * ever sent anywhere.
- */
 function estimateSharpness(canvas) {
   const size = 96;
   const small = document.createElement('canvas');
   small.width = size;
   small.height = size;
-  const ctx = small.getContext('2d');
+  const ctx = small.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('This browser could not prepare the image for quality checks.');
   ctx.drawImage(canvas, 0, 0, size, size);
   const { data } = ctx.getImageData(0, 0, size, size);
 
@@ -57,8 +47,39 @@ function estimateSharpness(canvas) {
     }
   }
   const mean = sum / count;
-  const variance = sumSq / count - mean * mean;
-  return variance;
+  return sumSq / count - mean * mean;
+}
+
+function prepareImage(source, width, height) {
+  const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('This browser could not prepare the image for analysis.');
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const sharpness = estimateSharpness(canvas);
+  return {
+    dataUrl: canvas.toDataURL('image/jpeg', 0.86),
+    sharpness,
+    isBlurry: sharpness < BLUR_VARIANCE_THRESHOLD,
+  };
+}
+
+function loadFileImage(file) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`${file.name}: this image could not be opened.`));
+    };
+    image.src = objectUrl;
+  });
 }
 
 function Camera() {
@@ -67,8 +88,7 @@ function Camera() {
   const videoRef = useRef(null);
   const galleryInputRef = useRef(null);
   const [stream, setStream] = useState(null);
-  const [shots, setShots] = useState([]); // array of { dataUrl, sharpness }
-  const [pendingShot, setPendingShot] = useState(null); // shot awaiting accept/retake
+  const [shots, setShots] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [cameraError, setCameraError] = useState(null);
   const [cameraReady, setCameraReady] = useState(false);
@@ -92,12 +112,10 @@ function Camera() {
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !stream) return;
+    if (!video || !stream) return undefined;
 
     video.srcObject = stream;
-    video.play().catch(() => {
-      setCameraError(t('camera_denied'));
-    });
+    video.play().catch(() => setCameraError(t('camera_denied')));
 
     return () => {
       video.pause();
@@ -105,98 +123,100 @@ function Camera() {
     };
   }, [stream, t]);
 
+  useEffect(() => () => {
+    stream?.getTracks().forEach((track) => track.stop());
+  }, [stream]);
+
   useEffect(() => {
     if (recentScansOpen) getRecentPredictions(5).then(setRecentScans);
   }, [recentScansOpen]);
 
   async function startCamera() {
     setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(t('camera_denied'));
+      return;
+    }
     try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const cameraStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' } },
+      });
       setCameraReady(false);
-      setStream(s);
-    } catch (err) {
+      setStream(cameraStream);
+    } catch {
       setCameraError(t('camera_denied'));
     }
   }
 
   function stopCamera() {
-    if (stream) {
-      stream.getTracks().forEach((track) => track.stop());
-      setStream(null);
-    }
+    stream?.getTracks().forEach((track) => track.stop());
+    setStream(null);
     setCameraReady(false);
   }
 
   function capturePhoto() {
     const video = videoRef.current;
-    if (!video || !cameraReady || video.videoWidth === 0 || video.videoHeight === 0) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext('2d').drawImage(video, 0, 0);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    const sharpness = estimateSharpness(canvas);
-    stopCamera();
-    setPendingShot({ dataUrl, sharpness, isBlurry: sharpness < BLUR_VARIANCE_THRESHOLD });
-  }
-
-  function selectFromGallery() {
-    galleryInputRef.current?.click();
-  }
-
-  function handleGalleryImage(event) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || !file.type.startsWith('image/')) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const image = new Image();
-      image.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-        canvas.getContext('2d').drawImage(image, 0, 0);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        const sharpness = estimateSharpness(canvas);
-        setPendingShot({ dataUrl, sharpness, isBlurry: sharpness < BLUR_VARIANCE_THRESHOLD });
-      };
-      image.onerror = () => setCameraError(t('gallery_invalid'));
-      image.src = reader.result;
-    };
-    reader.onerror = () => setCameraError(t('gallery_invalid'));
-    reader.readAsDataURL(file);
-  }
-
-  function acceptShot() {
-    const next = [...shots, pendingShot];
-    setPendingShot(null);
-    setShots(next);
-    if (next.length < TOTAL_SHOTS) {
-      startCamera();
+    if (!video || !cameraReady || !video.videoWidth || !video.videoHeight) return;
+    try {
+      const prepared = prepareImage(video, video.videoWidth, video.videoHeight);
+      setShots((current) => [...current, { ...prepared, name: `Camera photo ${current.length + 1}` }]);
+      setCameraError(null);
+      stopCamera();
+    } catch (error) {
+      setCameraError(error.message);
     }
   }
 
-  function retakeShot() {
-    setPendingShot(null);
-    startCamera();
+  async function handleGalleryImages(event) {
+    const files = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!files.length) return;
+
+    setCameraError(null);
+    const availableSlots = MAX_IMAGES - shots.length;
+    const filesToProcess = files.slice(0, availableSlots);
+    const additions = [];
+    const errors = [];
+
+    for (const file of filesToProcess) {
+      if (!file.type.startsWith('image/')) {
+        errors.push(`${file.name}: choose an image file.`);
+        continue;
+      }
+      try {
+        const image = await loadFileImage(file);
+        additions.push({ ...prepareImage(image, image.naturalWidth, image.naturalHeight), name: file.name });
+      } catch (error) {
+        errors.push(error.message);
+      }
+    }
+
+    setShots((current) => [...current, ...additions].slice(0, MAX_IMAGES));
+    if (files.length > availableSlots) {
+      errors.push(t('max_images_warning', { count: MAX_IMAGES, defaultValue: `You can use up to ${MAX_IMAGES} photos per scan.` }));
+    }
+    if (errors.length) setCameraError(errors.join(' '));
   }
 
   async function finalizeShots(allShots) {
+    if (submitting || allShots.length === 0) return;
+    stopCamera();
     setSubmitting(true);
+    setCameraError(null);
     setAnalysisProgress(5);
     setAnalysisMessage(t('analysis_loading_model'));
     setAnalysisPreview(allShots[0].dataUrl);
     setAnalysisPreviewStage('original');
-    const record = await savePrediction({
-      image: allShots[0].dataUrl,
-      shotCount: allShots.length,
-      diseaseLabel: null,
-      confidence: null,
-    });
 
+    let record;
     try {
+      record = await savePrediction({
+        image: allShots[0].dataUrl,
+        shotCount: allShots.length,
+        diseaseLabel: null,
+        confidence: null,
+      });
       const result = await predictDiseaseOffline(allShots.map((shot) => shot.dataUrl), (progress, message, details) => {
         setAnalysisProgress(progress);
         setAnalysisMessage(analysisStatus(message));
@@ -206,51 +226,203 @@ function Camera() {
         }
       });
       await savePrediction({ ...record, ...result });
+      navigate('/result');
     } catch (error) {
-      await savePrediction({
-        ...record,
-        syncStatus: 'failed',
-        analysisError: error.message,
-      });
-      setCameraError(error.message);
+      if (record) {
+        try {
+          await savePrediction({
+            ...record,
+            syncStatus: 'failed',
+            analysisError: error.message,
+          });
+        } catch (saveError) {
+          setCameraError(`${error.message} ${saveError.message}`);
+          setSubmitting(false);
+          setAnalysisPreview(null);
+          return;
+        }
+      }
+      setCameraError(error.message || t('analysis_failed', { defaultValue: 'Image analysis failed. Please try again.' }));
       setSubmitting(false);
       setAnalysisPreview(null);
-      return;
     }
+  }
 
-    setSubmitting(false);
-    navigate('/result');
+  function removeShot(index) {
+    setShots((current) => current.filter((_, shotIndex) => shotIndex !== index));
   }
 
   function reset() {
     setShots([]);
-    setPendingShot(null);
+    setCameraError(null);
+    setAnalysisPreview(null);
     stopCamera();
   }
 
-  const progressLabel = t('shot_progress', { current: Math.min(shots.length + 1, TOTAL_SHOTS), total: TOTAL_SHOTS });
-  const viewpoint = ['front', 'left', 'right'][Math.min(shots.length, TOTAL_SHOTS - 1)];
-  const viewpointLabel = t('viewpoint_instruction', { view: t(`view_${viewpoint}`) });
-
   return (
-    <div className="page page-enter">
-      <h1>{t('scan_title')}</h1>
-      <p className="page-subtitle">{t('scan_subtitle')}</p>
+    <div className="page page-enter detect-page">
+      <div className="detect-heading">
+        <span className="detect-eyebrow"><Icon name="leaf" size={16} /> {t('rice_health', { defaultValue: 'Rice health' })}</span>
+        <h1>{t('scan_title')}</h1>
+        <p className="page-subtitle">{t('scan_subtitle')}</p>
+      </div>
+
       <div className="capture-instruction" role="status">
         <Icon name="eye" size={20} />
-        <span>{viewpointLabel}</span>
+        <span>{t('rice_photo_tip', { defaultValue: 'Use a clear, close-up photo of one rice leaf. Keep the leaf in focus and fill the frame.' })}</span>
+      </div>
+
+      <section className="detect-workspace" aria-label={t('scan_title')}>
+        <div className={`camera-preview ${!stream && shots.length === 0 ? 'camera-preview-empty' : ''}`}>
+          {stream ? (
+            <>
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                onLoadedMetadata={() => setCameraReady(true)}
+              />
+              <div className="capture-guide" />
+              <span className="shot-counter">{t('camera_live', { defaultValue: 'Camera ready' })}</span>
+            </>
+          ) : shots.length > 0 ? (
+            <img src={shots[shots.length - 1].dataUrl} alt={t('rice_photo_preview', { defaultValue: 'Selected rice leaf photo' })} />
+          ) : (
+            <div className="camera-empty-state">
+              <span className="camera-empty-icon"><Icon name="image" size={30} /></span>
+              <strong>{t('add_rice_photo', { defaultValue: 'Add a rice leaf photo' })}</strong>
+              <span>{t('photo_source_hint', { defaultValue: 'Take a photo or choose one from your device' })}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="capture-options">
+          {stream ? (
+            <>
+              <button className="btn btn-primary" type="button" onClick={capturePhoto} disabled={!cameraReady || shots.length >= MAX_IMAGES}>
+                <Icon name="camera" size={19} /> {t('capture')}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={stopCamera}>
+                {t('cancel', { defaultValue: 'Cancel' })}
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="btn btn-primary" type="button" onClick={startCamera} disabled={shots.length >= MAX_IMAGES}>
+                <Icon name="camera" size={19} /> {t('open_camera')}
+              </button>
+              <button className="btn btn-secondary" type="button" onClick={() => galleryInputRef.current?.click()} disabled={shots.length >= MAX_IMAGES}>
+                <Icon name="image" size={19} /> {t('choose_gallery')}
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
+      <input
+        ref={galleryInputRef}
+        className="sr-only"
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleGalleryImages}
+        aria-label={t('choose_gallery')}
+      />
+
+      {cameraError && <div className="quality-warning" role="alert">{cameraError}</div>}
+
+      {shots.length > 0 && (
+        <section className="selected-photos" aria-label={t('selected_photos', { defaultValue: 'Selected photos' })}>
+          <div className="selected-photos-heading">
+            <div>
+              <h2>{t('selected_photos', { defaultValue: 'Selected photos' })}</h2>
+              <p>{t('photo_count', { count: shots.length, max: MAX_IMAGES, defaultValue: `${shots.length} of ${MAX_IMAGES} photos` })}</p>
+            </div>
+            <span className="photo-count-badge">{shots.length}/{MAX_IMAGES}</span>
+          </div>
+          <div className="photo-strip">
+            {shots.map((shot, index) => (
+              <div className="photo-tile" key={`${shot.name}-${index}`}>
+                <img src={shot.dataUrl} alt={shot.name} />
+                <button
+                  className="photo-remove"
+                  type="button"
+                  onClick={() => removeShot(index)}
+                  aria-label={t('remove_photo', { number: index + 1, defaultValue: `Remove photo ${index + 1}` })}
+                >
+                  <Icon name="trash" size={16} />
+                </button>
+                {shot.isBlurry && <span className="photo-blur-flag">{t('blurry_short', { defaultValue: 'Blurry' })}</span>}
+              </div>
+            ))}
+          </div>
+          {shots.some((shot) => shot.isBlurry) && (
+            <p className="quality-inline-warning">{t('quality_warning')}</p>
+          )}
+          {shots.length < MAX_IMAGES && !stream && (
+            <button className="add-another-photo" type="button" onClick={() => galleryInputRef.current?.click()}>
+              <Icon name="plus" size={17} /> {t('add_another_photo', { defaultValue: 'Add another photo' })}
+            </button>
+          )}
+        </section>
+      )}
+
+      <div className="detect-note">
+        <Icon name="info" size={17} />
+        <span>{t('local_image_note', { defaultValue: 'Photos are resized on this device before analysis. Your images are not uploaded for detection.' })}</span>
+      </div>
+
+      <div className="model-readiness-warning" role="note">
+        <Icon name="alert" size={18} />
+        <span>{t('rice_model_warning', { defaultValue: 'Rice detection is not ready yet: the connected model still recognizes tomato diseases. Replace it with a rice model before relying on results.' })}</span>
       </div>
 
       <button
-        className="scan-history-toggle"
+        className="btn btn-primary detect-submit"
+        type="button"
+        onClick={() => finalizeShots(shots)}
+        disabled={!shots.length || submitting || Boolean(stream)}
+      >
+        <Icon name="scan" size={19} /> {submitting ? t('analysis_reading_features') : t('detect_action', { defaultValue: 'Detect' })}
+      </button>
+
+      {submitting && (
+        <div className="card detect-progress" role="status" aria-live="polite">
+          {analysisPreview && (
+            <div className="analysis-vision">
+              <div className="analysis-vision-heading">
+                <span>{t('analysis_model_view')}</span>
+                <span className="analysis-vision-stage">
+                  {analysisPreviewStage === 'model_input' ? t('analysis_model_input') : t('analysis_original_image')}
+                </span>
+              </div>
+              <img src={analysisPreview} alt={t('analysis_model_view')} />
+              <p>{t('analysis_model_view_note')}</p>
+            </div>
+          )}
+          <span className="status-pill status-pending pulse"><Icon name="clock" size={14} /> {analysisProgress}/100%</span>
+          <p style={{ marginTop: '0.6rem' }}>{analysisMessage}</p>
+          <div className="confidence-track" style={{ marginTop: '0.8rem' }}>
+            <div className="confidence-fill" style={{ width: `${analysisProgress}%`, background: 'var(--vine)' }} />
+          </div>
+        </div>
+      )}
+
+      {!submitting && shots.length > 0 && (
+        <button className="btn btn-secondary detect-reset" type="button" onClick={reset}>
+          {t('scan_again')}
+        </button>
+      )}
+
+      <button
+        className="scan-history-toggle detect-history-toggle"
         type="button"
         aria-expanded={recentScansOpen}
         onClick={() => setRecentScansOpen((open) => !open)}
       >
         <span><Icon name="clock" size={17} /> {t('recent_scans')}</span>
-        <Icon name={recentScansOpen ? 'plus' : 'plus'} size={17} className={recentScansOpen ? 'rotate-45' : ''} />
+        <Icon name="plus" size={17} className={recentScansOpen ? 'rotate-45' : ''} />
       </button>
-
       {recentScansOpen && (
         <div className="scan-history card">
           {recentScans.length === 0 && (
@@ -272,120 +444,6 @@ function Camera() {
             </div>
           ))}
         </div>
-      )}
-
-      <div className="camera-preview">
-        {stream && !pendingShot && (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            onLoadedMetadata={() => setCameraReady(true)}
-          />
-        )}
-        {stream && !pendingShot && <div className="capture-guide" />}
-        {stream && !pendingShot && <span className="shot-counter">{progressLabel}</span>}
-        {pendingShot && <img src={pendingShot.dataUrl} alt="Captured leaf" />}
-        {!stream && !pendingShot && shots.length > 0 && <img src={shots[shots.length - 1].dataUrl} alt="Last captured leaf" />}
-      </div>
-
-      <input
-        ref={galleryInputRef}
-        className="sr-only"
-        type="file"
-        accept="image/*"
-        onChange={handleGalleryImage}
-        aria-label={t('choose_gallery')}
-      />
-
-      {cameraError && <div className="quality-warning">{cameraError}</div>}
-
-      {pendingShot?.isBlurry && (
-        <div className="quality-warning">
-          {t('quality_warning')}
-        </div>
-      )}
-
-      {!stream && !pendingShot && shots.length === 0 && (
-        <div className="capture-options">
-          <button className="btn btn-primary" onClick={startCamera}>
-            <Icon name="camera" size={19} /> {t('open_camera')}
-          </button>
-          <button className="btn btn-secondary" onClick={selectFromGallery}>
-            <Icon name="image" size={19} /> {t('choose_gallery')}
-          </button>
-        </div>
-      )}
-
-      {stream && !pendingShot && (
-        <div className="capture-options">
-          <button className="btn btn-primary" onClick={capturePhoto} disabled={!cameraReady}>
-            {t('capture')}
-          </button>
-          <button className="btn btn-secondary" onClick={() => { stopCamera(); selectFromGallery(); }}>
-            <Icon name="image" size={19} /> {t('choose_gallery')}
-          </button>
-        </div>
-      )}
-
-      {pendingShot && (
-        <div style={{ display: 'flex', gap: '0.6rem' }}>
-          <button className="btn btn-secondary" style={{ flex: 1 }} onClick={retakeShot}>
-            {t('retake')}
-          </button>
-          <button
-            className={pendingShot.isBlurry ? 'btn btn-danger-outline' : 'btn btn-primary'}
-            style={{ flex: 1 }}
-            onClick={acceptShot}
-          >
-            {pendingShot.isBlurry ? t('use_anyway') : t('use_photo')}
-          </button>
-        </div>
-      )}
-
-      {!stream && !pendingShot && shots.length > 0 && shots.length < TOTAL_SHOTS && (
-        <div className="capture-options">
-          <button className="btn btn-primary" onClick={startCamera}>
-            <Icon name="camera" size={19} /> {t('open_camera')}
-          </button>
-          <button className="btn btn-secondary" onClick={selectFromGallery}>
-            <Icon name="image" size={19} /> {t('choose_gallery')}
-          </button>
-        </div>
-      )}
-
-      {!stream && !pendingShot && shots.length === TOTAL_SHOTS && !submitting && (
-        <button className="btn btn-primary" onClick={() => finalizeShots(shots)}>
-          {t('use_photo')}
-        </button>
-      )}
-
-      {submitting && (
-        <div className="card">
-          {analysisPreview && (
-            <div className="analysis-vision">
-              <div className="analysis-vision-heading">
-                <span>{t('analysis_model_view')}</span>
-                <span className="analysis-vision-stage">
-                  {analysisPreviewStage === 'model_input' ? t('analysis_model_input') : t('analysis_original_image')}
-                </span>
-              </div>
-              <img src={analysisPreview} alt={t('analysis_model_view')} />
-              <p>{t('analysis_model_view_note')}</p>
-            </div>
-          )}
-          <span className="status-pill status-pending pulse"><Icon name="clock" size={14} /> {analysisProgress}/100%</span>
-          <p style={{ marginTop: '0.6rem' }}>{analysisMessage}</p>
-          <div className="confidence-track" style={{ marginTop: '0.8rem' }}>
-            <div className="confidence-fill" style={{ width: `${analysisProgress}%`, background: 'var(--vine)' }} />
-          </div>
-        </div>
-      )}
-
-      {(shots.length > 0 || pendingShot) && !submitting && (
-        <button className="btn btn-secondary" style={{ width: '100%', marginTop: '0.7rem' }} onClick={reset}>
-          {t('scan_again')}
-        </button>
       )}
     </div>
   )
