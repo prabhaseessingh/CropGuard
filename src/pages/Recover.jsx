@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import Icon from '../components/Icon';
 import {
@@ -7,12 +7,15 @@ import {
   IPCC_F_PERM_100YR,
 } from '../services/residueCalculator';
 import {
-  saveResidueLog,
-  getAllResidueLogs,
+  saveResidueLogWithNutrientCredits,
+  getResidueLogsByFarm,
   deleteResidueLog,
   getPreference,
+  getNutrientLedgerByFarm,
+  applyNutrientCredits,
 } from '../db/indexedDB';
 import { api } from '../services/api';
+import { calculateFarmCircularityIndex, getAvailableNutrientCredits } from '../services/circularity';
 
 export default function Recover() {
   const { t } = useTranslation();
@@ -39,24 +42,66 @@ export default function Recover() {
   const [activeStream, setActiveStream] = useState('compost'); // 'compost' | 'mulch' | 'biochar'
   const [showSourcesModal, setShowSourcesModal] = useState(false);
   const [savedLogs, setSavedLogs] = useState([]);
+  const [ledgerEntries, setLedgerEntries] = useState([]);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
+  const [ledgerError, setLedgerError] = useState('');
+  const [cycleCrop, setCycleCrop] = useState('rice');
+  const [requiredInputs, setRequiredInputs] = useState({ n: '', p2o5: '', k2o: '' });
+  const [lastInputPlan, setLastInputPlan] = useState(null);
+  const [isApplyingCredits, setIsApplyingCredits] = useState(false);
 
   // Farm info
   const [farmId, setFarmId] = useState('default');
 
-  // Load defaults and saved logs
+  // Load the selected farm and its offline ledger.
   useEffect(() => {
-    getPreference('farmId').then((id) => {
-      if (id) setFarmId(id);
-    });
-    loadSavedLogs();
-  }, []);
+    let cancelled = false;
+    getPreference('farmId')
+      .then((id) => {
+        if (!cancelled && id) setFarmId(id);
+      })
+      .catch(() => {
+        if (!cancelled) setLedgerError(t('recover_ledger_load_failed', { defaultValue: 'Could not load the farm nutrient ledger.' }));
+      });
+    return () => { cancelled = true; };
+  }, [t]);
 
-  async function loadSavedLogs() {
-    const logs = await getAllResidueLogs();
-    setSavedLogs(logs);
-  }
+  const loadFarmData = useCallback(async () => {
+    try {
+      const [logs, ledger] = await Promise.all([
+        getResidueLogsByFarm(farmId),
+        getNutrientLedgerByFarm(farmId),
+      ]);
+      setSavedLogs(logs);
+      setLedgerEntries(ledger);
+      setLedgerError('');
+    } catch {
+      setLedgerError(t('recover_ledger_load_failed', { defaultValue: 'Could not load the farm nutrient ledger.' }));
+    }
+  }, [farmId, t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const [logs, ledger] = await Promise.all([
+          getResidueLogsByFarm(farmId),
+          getNutrientLedgerByFarm(farmId),
+        ]);
+        if (cancelled) return;
+        setSavedLogs(logs);
+        setLedgerEntries(ledger);
+        setLedgerError('');
+      } catch {
+        if (!cancelled) {
+          setLedgerError(t('recover_ledger_load_failed', { defaultValue: 'Could not load the farm nutrient ledger.' }));
+        }
+      }
+    }
+    load();
+    return () => { cancelled = true; };
+  }, [farmId, t]);
 
   function handleSelectCrop(key) {
     setSelectedCrop(key);
@@ -107,6 +152,37 @@ export default function Recover() {
   ]);
 
   const { biomass, composting, mulching, biochar, summary } = calculationResult;
+  const availableCredits = useMemo(
+    () => getAvailableNutrientCredits(ledgerEntries),
+    [ledgerEntries],
+  );
+  const circularity = useMemo(
+    () => calculateFarmCircularityIndex(savedLogs, ledgerEntries),
+    [savedLogs, ledgerEntries],
+  );
+  const plannedRequirements = useMemo(
+    () => Object.fromEntries(
+      Object.entries(requiredInputs).map(([key, value]) => {
+        const amount = Number.parseFloat(value);
+        return [key, Number.isFinite(amount) && amount > 0 ? amount : 0];
+      }),
+    ),
+    [requiredInputs],
+  );
+  const inputPlanPreview = useMemo(() => {
+    const applied = Object.fromEntries(
+      Object.keys(plannedRequirements).map((key) => [
+        key,
+        Math.min(plannedRequirements[key], availableCredits.totals[key]),
+      ]),
+    );
+    return {
+      applied,
+      remaining: Object.fromEntries(
+        Object.keys(plannedRequirements).map((key) => [key, plannedRequirements[key] - applied[key]]),
+      ),
+    };
+  }, [plannedRequirements, availableCredits]);
 
   // Handle Save Batch
   async function handleSaveBatch() {
@@ -136,7 +212,11 @@ export default function Recover() {
     };
 
     try {
-      await saveResidueLog(logRecord);
+      await saveResidueLogWithNutrientCredits(logRecord, activeStream === 'compost' ? {
+        n: composting.nPlantAvailableKg,
+        p2o5: composting.p2o5PlantAvailableKg,
+        k2o: composting.k2oPlantAvailableKg,
+      } : {});
       // Try optional cloud sync if online
       if (navigator.onLine) {
         try {
@@ -157,7 +237,7 @@ export default function Recover() {
         }
       }
       setSaveSuccessMsg(t('recover_save_success', { defaultValue: 'Residue batch recorded successfully!' }));
-      await loadSavedLogs();
+      await loadFarmData();
     } catch {
       setSaveSuccessMsg(t('recover_save_failed', { defaultValue: 'Could not record residue batch.' }));
     } finally {
@@ -168,7 +248,22 @@ export default function Recover() {
 
   async function handleDeleteLog(clientId) {
     await deleteResidueLog(clientId);
-    await loadSavedLogs();
+    await loadFarmData();
+  }
+
+  async function handleApplyCredits() {
+    setLedgerError('');
+    setLastInputPlan(null);
+    setIsApplyingCredits(true);
+    try {
+      const plan = await applyNutrientCredits(farmId, cycleCrop, plannedRequirements);
+      setLastInputPlan(plan);
+      await loadFarmData();
+    } catch (error) {
+      setLedgerError(error.message || t('recover_plan_failed', { defaultValue: 'Could not save the next-cycle input plan.' }));
+    } finally {
+      setIsApplyingCredits(false);
+    }
   }
 
   return (
@@ -805,6 +900,177 @@ export default function Recover() {
           </div>
         </div>
       )}
+
+      <section className="card circularity-dashboard" aria-labelledby="circularity-heading">
+        <div className="circularity-heading">
+          <div>
+            <span className="eyebrow">{t('fci_kicker', { defaultValue: 'FARM CIRCULARITY INDEX' })}</span>
+            <h2 id="circularity-heading">{t('fci_dashboard_title', { defaultValue: 'Your circular performance' })}</h2>
+            <p>{t('fci_dashboard_subtitle', { defaultValue: 'A running view of recovered materials, reused nutrients, water saved and durable carbon stored.' })}</p>
+          </div>
+          <div
+            className="fci-gauge"
+            style={{ '--fci-angle': `${circularity.score * 3.6}deg` }}
+            role="img"
+            aria-label={t('fci_score_label', { defaultValue: 'Farm Circularity Index score' }) + ` ${circularity.score} out of 100`}
+          >
+            <div><strong>{circularity.score}</strong><span>/100</span></div>
+          </div>
+        </div>
+
+        <div className="fci-components">
+          {[
+            { key: 'materialRecovery', label: t('fci_material_recovery', { defaultValue: 'Material recovery' }) },
+            { key: 'nutrientReuse', label: t('fci_nutrient_reuse', { defaultValue: 'Nutrient reuse' }) },
+            { key: 'waterConservation', label: t('fci_water_conservation', { defaultValue: 'Water conservation' }) },
+            { key: 'durableCarbon', label: t('fci_durable_carbon', { defaultValue: 'Durable carbon' }) },
+          ].map((component) => (
+            <div className="fci-component" key={component.key}>
+              <div><span>{component.label}</span><strong>{circularity.scores[component.key]}%</strong></div>
+              <div className="fci-track" aria-hidden="true">
+                <span style={{ width: `${circularity.scores[component.key]}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="fci-stat-grid">
+          <div><strong>{circularity.totals.suitableDryTonnes.toLocaleString('en-IN', { maximumFractionDigits: 1 })} t</strong><span>{t('fci_residue_recovered', { defaultValue: 'Suitable residue recorded' })}</span></div>
+          <div><strong>{Object.values(circularity.totals.nutrientsAppliedKg).reduce((sum, value) => sum + value, 0).toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg</strong><span>{t('fci_nutrients_reused', { defaultValue: 'Nutrients reused' })}</span></div>
+          <div><strong>{circularity.totals.waterSavedLiters.toLocaleString('en-IN', { maximumFractionDigits: 0 })} L</strong><span>{t('fci_water_saved', { defaultValue: 'Water saved via mulch' })}</span></div>
+          <div><strong>{circularity.totals.durableCarbonTonnes.toLocaleString('en-IN', { maximumFractionDigits: 2 })} t</strong><span>{t('fci_durable_carbon_stored', { defaultValue: 'Durable CO₂e stored' })}</span></div>
+        </div>
+
+        <div className="nutrient-planner">
+          <div className="circularity-subheading">
+            <div>
+              <span className="eyebrow">{t('nutrient_carryover_kicker', { defaultValue: 'HISTORICAL NUTRIENT LEDGER' })}</span>
+              <h3>{t('next_cycle_plan_title', { defaultValue: 'Plan the next planting cycle' })}</h3>
+            </div>
+            <Icon name="recycle" size={23} />
+          </div>
+          <p className="nutrient-planner-copy">
+            {t('next_cycle_plan_help', { defaultValue: 'Available first-season compost nutrients are carried forward and deducted from the nutrient inputs you enter below. Enter crop nutrient requirements in kg.' })}
+          </p>
+
+          <div className="input-plan-fields">
+            <label>
+              <span>{t('next_crop_label', { defaultValue: 'Next crop' })}</span>
+              <select value={cycleCrop} onChange={(event) => setCycleCrop(event.target.value)}>
+                {Object.entries(CROP_AGRONOMIC_PROFILES).map(([key, profile]) => (
+                  <option key={key} value={key}>{profile.name}</option>
+                ))}
+              </select>
+            </label>
+            {[
+              { key: 'n', label: 'N', name: t('nitrogen_required', { defaultValue: 'Nitrogen (N) required' }) },
+              { key: 'p2o5', label: 'P₂O₅', name: t('phosphorus_required', { defaultValue: 'Phosphorus (P₂O₅) required' }) },
+              { key: 'k2o', label: 'K₂O', name: t('potassium_required', { defaultValue: 'Potassium (K₂O) required' }) },
+            ].map((nutrient) => (
+              <label key={nutrient.key}>
+                <span>{nutrient.name} · {availableCredits.totals[nutrient.key].toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg {t('available', { defaultValue: 'available' })}</span>
+                <div className="input-plan-number">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value={requiredInputs[nutrient.key]}
+                    onChange={(event) => setRequiredInputs((current) => ({ ...current, [nutrient.key]: event.target.value }))}
+                    aria-label={nutrient.name}
+                  />
+                  <span>kg</span>
+                </div>
+              </label>
+            ))}
+          </div>
+
+          <div className="input-plan-preview" aria-live="polite">
+            {[
+              { key: 'n', label: 'N' },
+              { key: 'p2o5', label: 'P₂O₅' },
+              { key: 'k2o', label: 'K₂O' },
+            ].map((nutrient) => (
+              <div key={nutrient.key}>
+                <span>{nutrient.label}</span>
+                <strong>{inputPlanPreview.remaining[nutrient.key].toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg {t('inputs_remaining', { defaultValue: 'to source' })}</strong>
+                <small>{inputPlanPreview.applied[nutrient.key].toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg {t('credit_applied', { defaultValue: 'credit applied' })}</small>
+              </div>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleApplyCredits}
+            disabled={isApplyingCredits || !Object.values(plannedRequirements).some((value) => value > 0)}
+          >
+            {isApplyingCredits
+              ? t('applying_credits', { defaultValue: 'Applying credits...' })
+              : t('apply_credits_button', { defaultValue: 'Apply credits & save cycle plan' })}
+          </button>
+          {lastInputPlan && (
+            <p className="input-plan-confirmation" role="status">
+              {t('cycle_plan_saved', { defaultValue: 'Cycle plan saved.' })}{' '}
+              {t('inputs_after_credits', { defaultValue: 'Inputs to source after credits:' })}{' '}
+              N {lastInputPlan.remainingInputsKg.n.toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg ·
+              P₂O₅ {lastInputPlan.remainingInputsKg.p2o5.toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg ·
+              K₂O {lastInputPlan.remainingInputsKg.k2o.toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg
+            </p>
+          )}
+          {ledgerError && <p className="input-plan-error" role="alert">{ledgerError}</p>}
+        </div>
+
+        <div className="nutrient-ledger-history">
+          <div className="circularity-subheading">
+            <h3>{t('nutrient_ledger_history', { defaultValue: 'Credit and input history' })}</h3>
+            <span>{ledgerEntries.length}</span>
+          </div>
+          {ledgerEntries.length === 0 ? (
+            <p className="ledger-empty">{t('nutrient_ledger_empty', { defaultValue: 'Record a recovered residue batch to add its plant-available nutrient credits here.' })}</p>
+          ) : (
+            <div className="ledger-entry-list">
+              {ledgerEntries.slice(0, 8).map((entry) => {
+                const entryDate = new Date(entry.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+                if (entry.type === 'credit') {
+                  const remaining = availableCredits.byCredit.get(entry.clientId) || { n: 0, p2o5: 0, k2o: 0 };
+                  return (
+                    <div className="ledger-entry" key={entry.clientId}>
+                      <span className="ledger-entry-icon"><Icon name="plus" size={17} /></span>
+                      <div className="ledger-entry-main">
+                        <strong>{entry.sourceCrop ? CROP_AGRONOMIC_PROFILES[entry.sourceCrop]?.name || entry.sourceCrop : t('residue_credit', { defaultValue: 'Residue nutrient credit' })}</strong>
+                        <span>{t('credit_added_on', { defaultValue: 'Credit added' })} · {entryDate}</span>
+                        <small>N {entry.nutrientsKg.n.toFixed(1)} kg · P₂O₅ {entry.nutrientsKg.p2o5.toFixed(1)} kg · K₂O {entry.nutrientsKg.k2o.toFixed(1)} kg</small>
+                      </div>
+                      <strong className="ledger-remaining">
+                        {t('credit_balance', { defaultValue: 'Available' })}<br />
+                        N {remaining.n.toFixed(1)} · P {remaining.p2o5.toFixed(1)} · K {remaining.k2o.toFixed(1)} kg
+                      </strong>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="ledger-entry" key={entry.clientId}>
+                    <span className="ledger-entry-icon plan"><Icon name="check" size={17} /></span>
+                    <div className="ledger-entry-main">
+                      <strong>{t('cycle_plan_for', { defaultValue: 'Next-cycle plan' })} · {CROP_AGRONOMIC_PROFILES[entry.crop]?.name || entry.crop}</strong>
+                      <span>{t('credits_applied_on', { defaultValue: 'Credits applied' })} · {entryDate}</span>
+                      <small>N {entry.appliedNutrientsKg.n.toFixed(1)} kg · P₂O₅ {entry.appliedNutrientsKg.p2o5.toFixed(1)} kg · K₂O {entry.appliedNutrientsKg.k2o.toFixed(1)} kg</small>
+                    </div>
+                    <strong className="ledger-remaining plan-remaining">
+                      {t('inputs_remaining', { defaultValue: 'To source' })}<br />
+                      N {entry.remainingInputsKg.n.toFixed(1)} · P {entry.remainingInputsKg.p2o5.toFixed(1)} · K {entry.remainingInputsKg.k2o.toFixed(1)} kg
+                    </strong>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <p className="fci-method-note">
+          {t('fci_method_note', { defaultValue: 'FCI is an indicative 0–100 farm score: material recovery 30%, nutrient reuse 40%, water conservation 15%, and durable carbon 15%. It reflects recorded estimates and ledger applications, not a certified sustainability rating.' })}
+        </p>
+      </section>
 
       {/* Scientific Sources & Assumptions Modal */}
       {showSourcesModal && (

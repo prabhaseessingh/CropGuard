@@ -1,7 +1,7 @@
 import { openDB } from 'idb';
  
 const DB_NAME = 'cropguard-db';
-const DB_VERSION = 4; // v4: farmProfiles, inputUsage, residueLogs, circularityMetrics + predictions.by-farm-id
+const DB_VERSION = 5; // v5: nutrient credit and planting-cycle ledger
  
 export async function initDB() {
   return openDB(DB_NAME, DB_VERSION, {
@@ -50,6 +50,47 @@ export async function initDB() {
         const s = db.createObjectStore('circularityMetrics', { keyPath: 'clientId' });
         s.createIndex('by-farm-id', 'farmId');
         s.createIndex('by-date', 'date');
+      }
+      if (!db.objectStoreNames.contains('nutrientLedger')) {
+        const s = db.createObjectStore('nutrientLedger', { keyPath: 'clientId' });
+        s.createIndex('by-farm-id', 'farmId');
+        s.createIndex('by-date', 'date');
+      }
+      if (oldVersion > 0 && oldVersion < 5) {
+        const logs = tx.objectStore('residueLogs');
+        const ledger = tx.objectStore('nutrientLedger');
+        const cursorRequest = logs.openCursor();
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (!cursor) return;
+          const record = cursor.value;
+          const composting = record.calculationData?.composting;
+          const nutrientsKg = {
+            n: Number(composting?.nPlantAvailableKg),
+            p2o5: Number(composting?.p2o5PlantAvailableKg),
+            k2o: Number(composting?.k2oPlantAvailableKg),
+          };
+          if (
+            record.disposal === 'compost' &&
+            Object.values(nutrientsKg).some((amount) => Number.isFinite(amount) && amount > 0)
+          ) {
+            ledger.put({
+              clientId: newId('credit'),
+              farmId: record.farmId || 'default',
+              date: record.date || new Date().toISOString(),
+              type: 'credit',
+              sourceLogId: record.clientId,
+              sourceCrop: record.crop,
+              nutrientsKg: Object.fromEntries(
+                Object.entries(nutrientsKg).map(([key, amount]) => [
+                  key,
+                  Number.isFinite(amount) && amount > 0 ? amount : 0,
+                ]),
+              ),
+            });
+          }
+          cursor.continue();
+        };
       }
       // Let scans be queried per farm
       const predStore = tx.objectStore('predictions');
@@ -200,6 +241,38 @@ export const getInputUsageByFarm = (farmId) => getByFarm('inputUsage', farmId);
 // Residue logs: { farmId, residueType, quantity, unit, disposal, date, calculationData }
 export const saveResidueLog = (d) => saveRecord('residueLogs', 'residue', d);
 export const getResidueLogsByFarm = (farmId) => getByFarm('residueLogs', farmId);
+export async function saveResidueLogWithNutrientCredits(data, nutrientsKg) {
+  const db = await initDB();
+  const record = {
+    ...data,
+    clientId: data.clientId || newId('residue'),
+    date: data.date || new Date().toISOString(),
+    syncStatus: data.syncStatus || 'pending',
+  };
+  const nutrients = Object.fromEntries(
+    ['n', 'p2o5', 'k2o'].map((key) => {
+      const amount = Number(nutrientsKg?.[key]);
+      return [key, Number.isFinite(amount) && amount > 0 ? amount : 0];
+    }),
+  );
+  const hasCredits = Object.values(nutrients).some((value) => value > 0);
+  const credit = hasCredits
+    ? {
+        clientId: newId('credit'),
+        farmId: record.farmId || 'default',
+        date: record.date,
+        type: 'credit',
+        sourceLogId: record.clientId,
+        sourceCrop: record.crop,
+        nutrientsKg: nutrients,
+      }
+    : null;
+  const tx = db.transaction(['residueLogs', 'nutrientLedger'], 'readwrite');
+  await tx.objectStore('residueLogs').put(record);
+  if (credit) await tx.objectStore('nutrientLedger').put(credit);
+  await tx.done;
+  return { record, credit };
+}
 export async function getAllResidueLogs() {
   const db = await initDB();
   const all = await db.getAll('residueLogs');
@@ -208,6 +281,87 @@ export async function getAllResidueLogs() {
 export async function deleteResidueLog(clientId) {
   const db = await initDB();
   return db.delete('residueLogs', clientId);
+}
+
+export async function getNutrientLedgerByFarm(farmId) {
+  return getByFarm('nutrientLedger', farmId);
+}
+
+export async function applyNutrientCredits(farmId, crop, requiredNutrientsKg) {
+  const keys = ['n', 'p2o5', 'k2o'];
+  const required = {};
+  keys.forEach((key) => {
+    const value = Number(requiredNutrientsKg?.[key]);
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Required ${key} nutrient amount must be a non-negative number.`);
+    }
+    required[key] = value;
+  });
+  if (!keys.some((key) => required[key] > 0)) {
+    throw new RangeError('Enter at least one required nutrient amount before applying credits.');
+  }
+
+  const db = await initDB();
+  const tx = db.transaction('nutrientLedger', 'readwrite');
+  const store = tx.objectStore('nutrientLedger');
+  const entries = await store.index('by-farm-id').getAll(farmId);
+  const credits = entries
+    .filter((entry) => entry.type === 'credit')
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const remainingByCredit = new Map(credits.map((credit) => [
+    credit.clientId,
+    Object.fromEntries(keys.map((key) => [key, Math.max(0, Number(credit.nutrientsKg?.[key]) || 0)])),
+  ]));
+
+  entries
+    .filter((entry) => entry.type === 'application')
+    .forEach((entry) => {
+      (entry.allocations || []).forEach((allocation) => {
+        const balance = remainingByCredit.get(allocation.creditId);
+        if (!balance) return;
+        keys.forEach((key) => {
+          balance[key] = Math.max(0, balance[key] - (Number(allocation.nutrientsKg?.[key]) || 0));
+        });
+      });
+    });
+
+  const remainingInputsKg = { ...required };
+  const allocations = [];
+  credits.forEach((credit) => {
+    const balance = remainingByCredit.get(credit.clientId);
+    const nutrientsKg = {};
+    keys.forEach((key) => {
+      nutrientsKg[key] = Math.min(remainingInputsKg[key], balance[key]);
+      remainingInputsKg[key] -= nutrientsKg[key];
+      balance[key] -= nutrientsKg[key];
+    });
+    if (keys.some((key) => nutrientsKg[key] > 0)) {
+      allocations.push({
+        creditId: credit.clientId,
+        sourceLogId: credit.sourceLogId,
+        sourceCrop: credit.sourceCrop,
+        nutrientsKg,
+      });
+    }
+  });
+
+  const appliedNutrientsKg = Object.fromEntries(
+    keys.map((key) => [key, required[key] - remainingInputsKg[key]])
+  );
+  const record = {
+    clientId: newId('input-plan'),
+    farmId,
+    date: new Date().toISOString(),
+    type: 'application',
+    crop,
+    requiredNutrientsKg: required,
+    appliedNutrientsKg,
+    remainingInputsKg,
+    allocations,
+  };
+  await store.put(record);
+  await tx.done;
+  return record;
 }
  
 // Circularity metrics: { farmId, score, subScores, date }

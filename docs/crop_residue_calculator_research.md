@@ -277,7 +277,41 @@ The table below summarizes the technical, biological, and economic outputs of pr
 
 ---
 
-## 8. Comprehensive Scientific Sources & Citations
+## 8. Client-Side Nutrient Ledger & Farm Circularity Index
+
+The offline-first Recover page records first-season plant-available compost credits
+as farm-scoped ledger entries. Only batches assigned to composting create N, $P_2O_5$,
+and $K_2O$ credits. A planting-cycle plan accepts the farmer's required nutrient
+quantities in kilograms, allocates unspent credits oldest-first, and records both
+the applied amounts and the remaining inputs to source. Credit grants and cycle
+plans are persisted together in IndexedDB; deleting a residue display record does
+not erase the nutrient audit trail.
+
+The client-side **Farm Circularity Index (FCI)** is an indicative 0–100 score, not
+a certified or externally standardized sustainability rating. Its weighted score is:
+
+$$
+\text{FCI} = 0.30R + 0.40N + 0.15W + 0.15C
+$$
+
+where each component is capped at 100:
+
+- $R$: suitable dry residue recorded for recovery divided by its gross dry residue.
+- $N$: mean of the nutrient-specific shares of generated first-season N, $P_2O_5$,
+  and $K_2O$ credits subsequently applied to planting plans (nutrients with no
+  generated credits are omitted).
+- $W$: water saved by recorded mulch batches divided by the modeled mulch-water
+  potential for recorded batches.
+- $C$: durable biochar $CO_2e$ recorded divided by modeled durable-carbon potential
+  for recorded batches.
+
+An undefined component with no recorded denominator contributes zero. The
+dashboard shows the component scores and underlying recorded outcomes so farmers
+can interpret the index rather than treating it as a fertilizer recommendation.
+
+---
+
+## 9. Comprehensive Scientific Sources & Citations
 
 1. **Food and Agriculture Organization (FAO):**
    - *Crop Residues and Other Alternative Feeds for Animal Production.* FAO Animal Production and Health Guidelines, Rome.
