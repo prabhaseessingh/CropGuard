@@ -142,6 +142,7 @@ export async function predictDiseaseOffline(dataUrls, onProgress = () => {}) {
 
   return {
     diseaseLabel: rejected ? null : best.label,
+    classId: rejected ? null : CLASS_NAMES.indexOf(best.label),
     confidence: rejected ? null : best.confidence,
     topThree: ranked.slice(0, 3),
     modelScores: ranked,

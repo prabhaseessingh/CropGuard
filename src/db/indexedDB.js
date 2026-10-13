@@ -378,3 +378,13 @@ export async function getPredictionsByFarm(farmId) {
   const rows = await db.getAllFromIndex('predictions', 'by-farm-id', farmId);
   return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
+
+// Returns the active farm's id, creating a default farm the first time.
+export async function getOrCreateActiveFarm() {
+  const existing = await getPreference('activeFarmId');
+  if (existing) return existing;
+
+  const farm = await saveFarmProfile({ name: 'My Farm' });
+  await setPreference('activeFarmId', farm.clientId);
+  return farm.clientId;
+}
