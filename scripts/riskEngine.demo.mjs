@@ -6,7 +6,7 @@ const show = (name, inp) => {
 show('nothing but defaults (v1 would say HIGH blast)', {});
 show('v1 default values given explicitly (blast should be 75)', { solarRadiation: 330, rhMorningPct: 85, tempMinC: 22, leafWetnessHours: 6 });
 const monsoon = { tempMinC: 25, tempMaxC: 32, rhMorningPct: 95, rhEveningPct: 85, rainfallMm: 60, windSpeed: 12, solarRadiation: 200, sunshineHours: 2, leafWetnessHours: 10, nitrogenKgHa: 130, cultivarResistance: 'susceptible', denseCanopy: true, standingWater: true };
-show('humid monsoon, no pest observation', monsoon);
-show('humid monsoon + many leafhoppers + infected neighbour', { ...monsoon, observations: { vectorSeen: 'many', neighbourInfected: true } });
+show('humid monsoon, field waterlogged', monsoon);
+show('humid monsoon, field not waterlogged', { ...monsoon, standingWater: false });
 show('arid', { tempMinC: 18, tempMaxC: 38, rhMorningPct: 45, rhEveningPct: 25, rainfallMm: 0, windSpeed: 8, solarRadiation: 600, sunshineHours: 10, leafWetnessHours: 0, nitrogenKgHa: 90 });
 show('partial: temp + RH only', { tempMinC: 22, tempMaxC: 31, rhMorningPct: 92, rhEveningPct: 70 });

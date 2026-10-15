@@ -6,10 +6,8 @@ export const DISEASES = Object.freeze({
   RICE_BLAST: 'rice_blast',
   BACTERIAL_LEAF_BLIGHT: 'bacterial_leaf_blight',
   BROWN_SPOT: 'brown_spot',
-  TUNGRO: 'rice_tungro',
   SHEATH_BLIGHT: 'sheath_blight',
   DOWNY_MILDEW: 'downy_mildew',
-  HISPA: 'rice_hispa', // matches riceRemedies.js (it also aliases 'hispa')
   BACTERIAL_LEAF_STREAK: 'bacterial_leaf_streak',
 });
 
@@ -25,7 +23,7 @@ export const BAND_CUTOFFS = Object.freeze([
 export const scoreToBand = (score) =>
   BAND_CUTOFFS.find((c) => Math.max(0, Math.min(100, score)) >= c.min).band;
 
-export const DATA_SOURCES = Object.freeze({ LIVE: 'live', CACHED: 'cached', MANUAL: 'manual' });
+export const DATA_SOURCES = Object.freeze({ LIVE: 'live', CACHED: 'cached', SENSOR: 'sensor', MANUAL: 'manual' });
 export const CULTIVAR = Object.freeze({ SUSCEPTIBLE: 'susceptible', MEDIUM: 'medium', RESISTANT: 'resistant' });
 export const CULTIVAR_MULTIPLIER = Object.freeze({ susceptible: 1.3, medium: 1.0, resistant: 0.5 }); // from v1
 
@@ -56,7 +54,6 @@ export const CONFIDENCE = Object.freeze({ FULL: 'full', PARTIAL: 'partial', INSU
  * @property {'live'|'cached'|'manual'} source
  * @property {number} fetchedAt               epoch ms
  * @property {string} [presetId]
- * @property {{vectorSeen?: 'none'|'few'|'many', neighbourInfected?: boolean}} [observations]  Tungro/Hispa gate
  */
 
 /**
@@ -103,7 +100,6 @@ export function normalizeInput(raw) {
     source: raw.source ?? DATA_SOURCES.MANUAL,
     fetchedAt: raw.fetchedAt ?? Date.now(),
     presetId: raw.presetId,
-    observations: raw.observations,
   };
 }
 

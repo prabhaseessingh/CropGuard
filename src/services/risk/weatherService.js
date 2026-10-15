@@ -56,8 +56,8 @@ export function fuse(api, sensor) {
 /**
  * @param {{lat:number, lon:number, farm?:Object, sensorRows?:Object[], now?:number, online?:boolean,
  *          fetchImpl?:Function, storage?:Storage}} o   farm = { cultivarResistance, nitrogenKgHa, denseCanopy, standingWater, observations }
- * @returns {Promise<{input:Object|null, status:'live'|'cached'|'stale'|'manual_needed', ageHours:number|null, provenance:Object, extras:Object, notes:string[]}>}
- *          extras = non-scoring sensor summaries {soilTempC, compostTempC, compostTempMax72hC, irrigationLitres24h, rainHoursObserved} for other modules
+ * @returns {Promise<{input:Object|null, status:'live'|'cached'|'stale'|'sensor_only'|'manual_needed', ageHours:number|null, provenance:Object, extras:Object, notes:string[]}>}
+ *          extras = non-scoring sensor summaries {soilTempC, compostTempC, compostTempMax72hC, waterFlowLitresPerMinute}
  */
 export async function getConditions({
   lat, lon, farm = {}, sensorRows = [], now = Date.now(),
@@ -65,13 +65,17 @@ export async function getConditions({
   fetchImpl = globalThis.fetch?.bind(globalThis), storage = globalThis.localStorage,
 }) {
   const notes = [];
+  const hasLocation = Number.isFinite(lat) && Number.isFinite(lon)
+    && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
   let payload = null, status = 'manual_needed', fetchedAt = now;
 
-  if (online && fetchImpl) {
+  if (!hasLocation) notes.push('Farm coordinates are not configured; using sensor data without live or cached weather.');
+
+  if (hasLocation && online && fetchImpl) {
     try { payload = await fetchPayload(lat, lon, fetchImpl); status = 'live'; writeCache(storage, lat, lon, payload, now); }
     catch (e) { notes.push(`live fetch failed: ${e.message}`); }
   }
-  if (!payload) {                                   // A7
+  if (hasLocation && !payload) {                    // A7
     const c = readCache(storage, lat, lon);
     if (c) {
       const ageH = (now - c.fetchedAt) / 3.6e6;
@@ -90,8 +94,8 @@ export async function getConditions({
 
   const input = normalizeInput({
     ...features, ...farm,
-    source: status === 'live' ? DATA_SOURCES.LIVE : payload ? DATA_SOURCES.CACHED : DATA_SOURCES.MANUAL,
+    source: status === 'live' ? DATA_SOURCES.LIVE : payload ? DATA_SOURCES.CACHED : DATA_SOURCES.SENSOR,
     fetchedAt,
   });
-  return { input, status: payload ? status : 'manual_needed', ageHours: payload ? Math.round(((now - fetchedAt) / 3.6e6) * 10) / 10 : null, provenance, extras: s.extras, notes };
+  return { input, status: payload ? status : 'sensor_only', ageHours: payload ? Math.round(((now - fetchedAt) / 3.6e6) * 10) / 10 : null, provenance, extras: s.extras, notes };
 }

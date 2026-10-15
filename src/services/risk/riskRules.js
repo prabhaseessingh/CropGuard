@@ -5,8 +5,7 @@
 //
 // evidence:  'strong' | 'moderate' | 'weak'  = how well WEATHER ALONE is known to drive it.
 // moistureGate: if that RH is known and below min, score is capped LOW (CONFIG.moistureCap, A10).
-// gate:      for vector/pest species (Tungro, Hispa): weather says "conditions favour", not "it is here".
-//            Without a farmer observation the score is capped at gate.unknownCap.
+// conditionGate: if a required field condition is not confirmed, cap the weather-only score.
 // maxScore:  hard ceiling for weakly-evidenced diseases.
 // sources:   short names so they can go on a slide. VERIFY before you cite them as "validated".
 //
@@ -108,46 +107,13 @@ export const RULES = {
     ],
   },
 
-  // ───────────────────────── Rice hispa (NEW; insect pest) ─────────────────────────
-  // Sources CONFLICT on temperature: IMD says Tmax<32 & Tmin<24.5 (cool, cloudy, humid); BAMIS says Tmax 32-35 & Tmin 24-26.
-  // I followed IMD + IRRI ("minimum day-night temperature difference, high RH"). Flip tempMax steps if you prefer BAMIS.
-  [D.HISPA]: {
-    evidence: 'moderate',
-    gate: { key: 'vectorSeen', unknownCap: 54, multipliers: { none: 0.5, few: 1.0, many: 1.3 }, neighbourBoost: 1.0 }, // 54 = top of 'moderate'
-    sources: ['IMD/MAUSAM weather-based hispa study: morning RH>90, afternoon RH>80, cloudy, Tmax<32, Tmin<24.5', 'IRRI Rice Knowledge Bank: heavy rain, small day-night range, high RH, weeds, heavy fertilizer, close spacing', 'BAMIS Bangladesh pests page (conflicting temperatures)'],
-    rules: [
-      { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 25, steps: [{ gte: 90, pts: 25 }, { gte: 80, pts: 12 }] },
-      { id: 'rhEvening', input: 'rhEveningPct', label: 'Afternoon RH (%)', max: 15, steps: [{ gte: 80, pts: 15 }, { gte: 70, pts: 8 }] },
-      { id: 'tempMax', input: 'tempMaxC', label: 'Maximum temperature (C)', max: 15, steps: [{ lt: 32, pts: 15 }, { lt: 35, pts: 8 }] },
-      { id: 'diurnal', input: 'diurnalRangeC', label: 'Day-night range (C)', max: 15, steps: [{ lt: 8, pts: 15 }, { lt: 10, pts: 8 }] },
-      { id: 'sunshine', input: 'sunshineHours', label: 'Sunshine (h/day)', max: 10, steps: [{ lt: 4, pts: 10 }, { lt: 6, pts: 5 }] },
-      { id: 'nitrogen', input: 'nitrogenKgHa', label: 'Nitrogen applied (kg/ha)', max: 10, steps: [{ gt: 120, pts: 10 }, { gte: 80, pts: 5 }] },
-      { id: 'rain', input: 'rainfallMm', label: 'Rain over window (mm)', max: 10, steps: [{ gte: 30, pts: 10 }, { gte: 10, pts: 5 }] },
-    ],
-  },
-
-  // ───────────────────────── Rice tungro (NEW; virus spread by green leafhopper) ─────────────────────────
-  // WEAK weather evidence: papers link the VECTOR to RH(+) and min temp(-); rain was a weak predictor (BRRI 2024).
-  // The observation gate does most of the work: no sighting => capped inside 'moderate' (49).
-  [D.TUNGRO]: {
-    evidence: 'weak',
-    gate: { key: 'vectorSeen', unknownCap: 49, multipliers: { none: 0.4, few: 1.0, many: 1.4 }, neighbourBoost: 1.3 },
-    sources: ['TNAU Aduthurai (Raju et al.): GLH vs RH(+), Tmin(-)', 'BRRI 2024 (Islam): evening RH ~70%, Tmin<17 (Jul-Sep), abundant GLH in seedbed', 'Indonesian N-dose study: more N => more GLH', 'IIRR survey: 10-15 GLH per sweep = high vector pressure'],
-    rules: [
-      { id: 'rhEvening', input: 'rhEveningPct', label: 'Afternoon RH (%)', max: 25, steps: [{ gte: 70, pts: 25 }, { gte: 60, pts: 12 }] },
-      { id: 'tempMin', input: 'tempMinC', label: 'Minimum temperature (C)', max: 25, steps: [{ lt: 22, pts: 25 }, { lt: 25, pts: 12 }] },
-      { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 20, steps: [{ gte: 85, pts: 20 }, { gte: 75, pts: 10 }] },
-      { id: 'nitrogen', input: 'nitrogenKgHa', label: 'Nitrogen applied (kg/ha)', max: 15, steps: [{ gt: 120, pts: 15 }, { gte: 80, pts: 8 }] },
-      { id: 'water', input: 'standingWater', label: 'Continuously flooded field', max: 15, steps: [{ is: true, pts: 15 }] },
-    ],
-  },
-
   // ───────────────────────── Downy mildew (NEW; WEAKEST evidence) ─────────────────────────
   // Sclerophthora macrospora ("yellow wilt" of rice) is a minor rice disease. I found NO quantified rice weather thresholds,
   // only: needs standing water / waterlogging, wet cool-to-warm weather, RH>90% for ~10 h (wheat datasheet, other crops).
   // So: indicative only, hard-capped at 'moderate'. Ask Akshar where this class came from; dropping it is a legitimate choice.
   [D.DOWNY_MILDEW]: {
     evidence: 'weak',
+    conditionGate: { input: 'standingWater', value: true, otherwiseMaxScore: 29 },
     moistureGate: { input: 'rhMorningPct', min: 80 }, // A10
     maxScore: 54, // top of 'moderate'
     sources: ['Herbiguide (wheat datasheet): waterlogging, RH>90% for 10 h', 'Purdue/Bayer (maize crazy top): saturated soil, cool temps', 'No rice-specific threshold study found'],

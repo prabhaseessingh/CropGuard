@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getCachedRiskScores, saveRiskScores, addSensorData, getPreference, getPresentationScenarios } from '../db/indexedDB';
-import { fetchRiskScores } from '../services/api';
+import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
+import { calculateAllRisks } from '../services/risk/riskEngine.js';
+import { getConditions } from '../services/risk/weatherService.js';
+import { toRiskScoreRecords } from '../services/risk/riskContract.js';
+import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
 
 // Preserved exactly -- must match the ESP32 firmware's advertised service.
@@ -15,92 +18,154 @@ const BAND_COLOR = {
   critical: 'var(--tomato)',
 };
 
-/**
- * A single reading cannot reproduce the backend's rolling-window score. These
- * provisional per-disease values use the same environmental bands as the
- * backend and are replaced by the full score after sync.
- */
-function quickLocalEstimates(temp, humidity) {
-  const score = (tempFactor, humidityFactor) => Math.round(tempFactor * humidityFactor * 100);
-  const above = (value, threshold, maximum) => Math.max(0, Math.min(1, (value - threshold) / (maximum - threshold)));
-  const trapezoid = (value, low, optimalLow, optimalHigh, high) => {
-    if (value <= low || value >= high) return 0;
-    if (value >= optimalLow && value <= optimalHigh) return 1;
-    return value < optimalLow
-      ? (value - low) / (optimalLow - low)
-      : (high - value) / (high - optimalHigh);
-  };
-  return [
-    { disease: 'late_blight', score: score(trapezoid(temp, 6, 15, 22, 27), above(humidity, 85, 97)) },
-    { disease: 'early_blight', score: score(trapezoid(temp, 15, 24, 29, 34), above(humidity, 80, 95)) },
-    { disease: 'septoria_leaf_spot', score: score(trapezoid(temp, 12, 20, 25, 30), above(humidity, 85, 100)) },
-    { disease: 'bacterial_leaf_spot', score: score(trapezoid(temp, 18, 24, 30, 35), above(humidity, 80, 95)) },
-  ];
-}
+const SENSOR_FIELDS = [
+  { key: 'rtc', label: 'RTC local time', unit: '' },
+  { key: 'temperature', label: 'Air temperature', unit: '°C' },
+  { key: 'humidity', label: 'Air humidity', unit: '%' },
+  { key: 'soil_moisture', label: 'Field soil moisture', unit: 'raw 0-4095' },
+  { key: 'rain_raw', label: 'Rain detection', unit: 'raw 0-4095' },
+  { key: 'leaf_wet_raw', label: 'Leaf wetness', unit: 'raw 0-4095' },
+  { key: 'flow_lpm', label: 'Water flow', unit: 'L/min' },
+  { key: 'soil_temp_1', label: 'Field soil temperature', unit: '°C' },
+  { key: 'soil_temp_2', label: 'Compost/soil temperature', unit: '°C' },
+];
 
 function RiskScore() {
   const { t } = useTranslation();
   const [riskScores, setRiskScores] = useState([]);
   const [expanded, setExpanded] = useState(null);
-  const [temperature, setTemperature] = useState(null);
-  const [humidity, setHumidity] = useState(null);
-  const [moisture, setMoisture] = useState(null);
+  const [sensorReading, setSensorReading] = useState(null);
   const [statusText, setStatusText] = useState('');
-  const [localEstimate, setLocalEstimate] = useState(null);
+  const [riskStatus, setRiskStatus] = useState('Waiting for saved sensor readings.');
+  const [riskNotes, setRiskNotes] = useState([]);
+  const [riskProvenance, setRiskProvenance] = useState({});
+  const [weatherLocation, setWeatherLocation] = useState(null);
+  const [locationStatus, setLocationStatus] = useState('');
   const [presentationScenarios, setPresentationScenarios] = useState([]);
 
-  useEffect(() => {
-    async function load() {
-      const cached = await getCachedRiskScores();
-      setRiskScores(cached);
-      const presentationMode = await getPreference('presentationMode');
-      if (presentationMode) setPresentationScenarios(await getPresentationScenarios());
-      try {
-        if (presentationMode) return;
-        const farmId = (await getPreference('farmId')) || 'default';
-        const fresh = await fetchRiskScores(farmId);
-        setRiskScores(fresh);
-        await saveRiskScores(fresh);
-      } catch {
-        // Offline -- cached scores above are what we show.
+  async function recalculateFromSensorHistory() {
+    try {
+      const [savedRows, savedLocation] = await Promise.all([
+        getSensorDataHistory(),
+        getPreference('riskWeatherLocation'),
+      ]);
+      const sensorRows = savedRows.filter((row) => row.source !== 'presentation');
+      const conditions = await getConditions({
+        lat: savedLocation?.lat,
+        lon: savedLocation?.lon,
+        sensorRows,
+      });
+      setRiskNotes(conditions.notes);
+      setRiskProvenance(conditions.provenance);
+
+      if (!conditions.input) {
+        setRiskScores([]);
+        setRiskStatus('Not enough recent sensor data to calculate risk yet.');
+        return;
       }
+
+      const results = calculateAllRisks(conditions.input);
+      setRiskScores(results);
+      await saveRiskScores(toRiskScoreRecords(results));
+      setRiskStatus(`Risk calculated from saved readings. Weather status: ${conditions.status}.`);
+    } catch (error) {
+      setRiskScores([]);
+      setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
     }
-    load();
+  }
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => { if (active) recalculateFromSensorHistory(); };
+    async function initialize() {
+      const [presentationMode, savedLocation] = await Promise.all([
+        getPreference('presentationMode'),
+        getPreference('riskWeatherLocation'),
+      ]);
+      if (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon)) {
+        setWeatherLocation(savedLocation);
+      }
+      if (presentationMode) setPresentationScenarios(await getPresentationScenarios());
+      refresh();
+    }
+    initialize();
+    window.addEventListener('sensorDataUpdated', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('sensorDataUpdated', refresh);
+    };
   }, []);
 
+  async function useDeviceLocationForWeather() {
+    if (!navigator.geolocation) {
+      setLocationStatus('This browser does not provide device location.');
+      return;
+    }
+
+    setLocationStatus('Requesting location permission...');
+    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+      const location = { lat: coords.latitude, lon: coords.longitude };
+      try {
+        await setPreference('riskWeatherLocation', location);
+        setWeatherLocation(location);
+        setLocationStatus('Location saved. Use this only if the device is at the field you want weather for.');
+        await recalculateFromSensorHistory();
+      } catch (error) {
+        setLocationStatus(error instanceof Error ? error.message : 'Could not save the location.');
+      }
+    }, (error) => {
+      setLocationStatus(`Could not get device location: ${error.message}`);
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 });
+  }
+
+  async function clearSavedSensorTestData() {
+    const confirmed = window.confirm('Clear all locally saved sensor readings and their cached risk scores? This will not clear scans or other app data.');
+    if (!confirmed) return;
+    await clearSensorHistoryAndRiskScores();
+    setSensorReading(null);
+    setRiskScores([]);
+    setRiskNotes([]);
+    setRiskProvenance({});
+    setRiskStatus('Saved sensor readings and cached risk scores were cleared.');
+    setStatusText('Sensor test history cleared.');
+  }
+
   const connectToNode = async () => {
+    let device;
     try {
       setStatusText(t('connecting'));
-      const device = await navigator.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: [SERVICE_UUID],
+      setSensorReading(null);
+      if (!navigator.bluetooth) {
+        throw new Error('Bluetooth is unavailable. Open this page in a browser/device that supports Web Bluetooth over HTTPS or localhost.');
+      }
+
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'CropGuard-ESP32', services: [SERVICE_UUID] }],
       });
       const server = await device.gatt.connect();
       const service = await server.getPrimaryService(SERVICE_UUID);
       const characteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
       const value = await characteristic.readValue();
-
-      // NOTE: firmware currently sends comma-separated plaintext
-      // ("temp,humidity,moisture"). The wider hardware plan calls for CBOR --
-      // swap the decode below for a CBOR decoder once the firmware ships that.
       const decoder = new TextDecoder('utf-8');
-      const [t1, h1, m1] = decoder.decode(value).split(',');
-      const t2 = parseFloat(t1), h2 = parseFloat(h1);
+      const payload = decoder.decode(value).trim();
+      const reading = parseNodePayload(payload);
 
-      setTemperature(t1);
-      setHumidity(h1);
-      setMoisture(m1);
-      setStatusText('');
-
-      if (Number.isFinite(t2) && Number.isFinite(h2)) {
-        setLocalEstimate(quickLocalEstimates(t2, h2));
-        await addSensorData({ temperature: t2, humidity: h2, soil_moisture: parseFloat(m1) || null });
-        window.dispatchEvent(new CustomEvent('sensorDataUpdated'));
-      }
-
-      if (device.gatt.connected) device.gatt.disconnect();
+      await addSensorData(reading);
+      setSensorReading(reading);
+      setStatusText('Received and saved all 9 sensor fields.');
+      window.dispatchEvent(new CustomEvent('sensorDataUpdated', { detail: reading }));
     } catch (error) {
-      setStatusText(t('camera_denied')); // reused generic "permission/connection failed" copy
+      const message = error instanceof Error ? error.message : '';
+      if (
+        (error instanceof DOMException && error.name === 'NotFoundError')
+        || message.toLowerCase().includes('cancelled the requestdevice() chooser')
+      ) {
+        setStatusText('No sensor was selected. Press the button again and choose your ESP32 from the Bluetooth list.');
+      } else {
+        setStatusText(message || 'Could not read the sensor message.');
+      }
+    } finally {
+      if (device?.gatt?.connected) device.gatt.disconnect();
     }
   };
 
@@ -108,6 +173,18 @@ function RiskScore() {
     <div className="page page-enter">
       <h1>{t('risk_title')}</h1>
       <p className="page-subtitle">{t('risk_subtitle')}</p>
+
+      <div className="card">
+        <div className="card-label">Weather location</div>
+        <p className="settings-note">
+          Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
+          {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
+        </p>
+        <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
+          Use this device's location
+        </button>
+        {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+      </div>
 
       {presentationScenarios.length > 0 && (
         <div className="card presentation-table-card">
@@ -126,7 +203,22 @@ function RiskScore() {
       {riskScores.length === 0 && (
         <div className="empty-state">
           <Icon name="sensor" className="empty-icon" size={34} />
-          <p>{t('no_sensor_data')}</p>
+          <p>{riskStatus}</p>
+        </div>
+      )}
+
+      {riskNotes.length > 0 && (
+        <div className="quality-warning" role="status">
+          {riskNotes.map((note) => <p key={note}>{note}</p>)}
+        </div>
+      )}
+
+      <p className="settings-note">{riskStatus}</p>
+      {Object.keys(riskProvenance).length > 0 && (
+        <div className="settings-note">
+          {Object.entries(riskProvenance).map(([feature, source]) => (
+            <span key={feature}>{feature}: {source || 'missing'}{' · '}</span>
+          ))}
         </div>
       )}
 
@@ -142,12 +234,16 @@ function RiskScore() {
             <span className="disease-name">{t(`disease_${r.disease}`, { defaultValue: r.disease })}</span>
             <span
               className="disease-score-badge"
-              style={{ background: BAND_COLOR[r.band] + '22', color: BAND_COLOR[r.band] }}
+              style={{ background: `${BAND_COLOR[r.band] || 'var(--ink-muted)'}22`, color: BAND_COLOR[r.band] || 'var(--ink-muted)' }}
             >
-              {r.score}/100
+              {r.score == null ? 'No score' : `${r.score}/100`}
             </span>
           </div>
           </button>
+          <p className="settings-note">
+            Confidence: {r.confidence}. Band: {r.band || 'not available'}.
+            {r.missingInputs?.length > 0 && ` Missing: ${r.missingInputs.join(', ')}.`}
+          </p>
           {expanded === r.disease && (
             <div className="disease-why">{t(`risk_explanation_${r.disease}`, { defaultValue: r.explanation })}</div>
           )}
@@ -161,29 +257,19 @@ function RiskScore() {
         </button>
         {statusText && <p style={{ marginTop: '0.5rem', fontSize: '0.85rem', color: 'var(--ink-muted)' }}>{statusText}</p>}
 
-        {temperature != null && (
-          <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.8rem' }}>
-              <span><Icon name="thermometer" size={17} /> {t('sensor_temp')}</span><strong>{temperature}°C</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.4rem' }}>
-              <span><Icon name="droplet" size={17} /> {t('sensor_humidity')}</span><strong>{humidity}%</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.4rem' }}>
-              <span><Icon name="leaf" size={17} /> {t('sensor_moisture')}</span><strong>{moisture}</strong>
-            </div>
-            {localEstimate != null && (
-              <div className="local-estimate-list">
-                <p>{t('local_estimate_note')}</p>
-                {localEstimate.map((estimate) => (
-                  <span key={estimate.disease}>
-                    {t(`disease_${estimate.disease}`, { defaultValue: estimate.disease })}: {estimate.score}/100
-                  </span>
-                ))}
+        {sensorReading && (
+          <dl className="sensor-reading-list" aria-label="Received sensor values">
+            {SENSOR_FIELDS.map(({ key, label, unit }) => (
+              <div key={key} className="sensor-reading-row">
+                <dt>{label}</dt>
+                <dd>{sensorReading[key] === null ? 'Missing (nan)' : `${sensorReading[key]} ${unit}`}</dd>
               </div>
-            )}
-          </>
+            ))}
+          </dl>
         )}
+        <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
+          Clear saved sensor test data
+        </button>
       </div>
     </div>
   );

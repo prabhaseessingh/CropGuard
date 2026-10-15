@@ -70,6 +70,10 @@ export function calculateRisk(disease, rawInput) {
   let multiplier = CULTIVAR_MULTIPLIER[inp.cultivarResistance];
   let cap = def.maxScore ?? null;
 
+  if (def.conditionGate && inp[def.conditionGate.input] !== def.conditionGate.value) {
+    cap = Math.min(cap ?? 100, def.conditionGate.otherwiseMaxScore);
+  }
+
   if (def.gate) {
     const seen = inp.observations?.vectorSeen;
     if (seen == null) cap = Math.min(cap ?? 100, def.gate.unknownCap);
