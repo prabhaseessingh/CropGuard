@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
 import { getConditions } from '../services/risk/weatherService.js';
-import { toRiskScoreRecords } from '../services/risk/riskContract.js';
+import { normalizeInput, toRiskScoreRecords } from '../services/risk/riskContract.js';
+import { CONFIG } from '../services/risk/riskConfig.js';
 import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
 
@@ -35,6 +36,7 @@ function RiskScore() {
   const [riskScores, setRiskScores] = useState([]);
   const [expanded, setExpanded] = useState(null);
   const [sensorReading, setSensorReading] = useState(null);
+  const [singleReadingEstimates, setSingleReadingEstimates] = useState([]);
   const [statusText, setStatusText] = useState('');
   const [riskStatus, setRiskStatus] = useState('Waiting for saved sensor readings.');
   const [riskNotes, setRiskNotes] = useState([]);
@@ -123,11 +125,43 @@ function RiskScore() {
     if (!confirmed) return;
     await clearSensorHistoryAndRiskScores();
     setSensorReading(null);
+    setSingleReadingEstimates([]);
     setRiskScores([]);
     setRiskNotes([]);
     setRiskProvenance({});
     setRiskStatus('Saved sensor readings and cached risk scores were cleared.');
     setStatusText('Sensor test history cleared.');
+  }
+
+  function estimateFromSingleReading(reading) {
+    const airTemperature = Number.isFinite(reading.temperature)
+      && reading.temperature >= CONFIG.sensor.airTempRange[0]
+      && reading.temperature <= CONFIG.sensor.airTempRange[1]
+      ? reading.temperature
+      : null;
+    const airHumidity = Number.isFinite(reading.humidity)
+      && reading.humidity >= 0
+      && reading.humidity < CONFIG.sensor.rhTrustCeilingPct
+      ? reading.humidity
+      : null;
+
+    const input = normalizeInput({
+      tempMinC: airTemperature,
+      tempMaxC: airTemperature,
+      rhMorningPct: airHumidity,
+      rhEveningPct: airHumidity,
+      rainfallMm: null,
+      windSpeed: null,
+      solarRadiation: null,
+      sunshineHours: null,
+      leafWetnessHours: null,
+      nitrogenKgHa: null,
+      denseCanopy: null,
+      standingWater: null,
+      source: 'sensor',
+      fetchedAt: Date.now(),
+    });
+    setSingleReadingEstimates(calculateAllRisks(input));
   }
 
   const connectToNode = async () => {
@@ -152,6 +186,7 @@ function RiskScore() {
 
       await addSensorData(reading);
       setSensorReading(reading);
+      estimateFromSingleReading(reading);
       setStatusText('Received and saved all 9 sensor fields.');
       window.dispatchEvent(new CustomEvent('sensorDataUpdated', { detail: reading }));
     } catch (error) {
@@ -266,6 +301,18 @@ function RiskScore() {
               </div>
             ))}
           </dl>
+        )}
+        {singleReadingEstimates.length > 0 && (
+          <section className="local-estimate-list" aria-label="Single-reading test estimates">
+            <p><strong>Single-reading test estimates, not the normal risk score.</strong></p>
+            <p>This quick check treats current air temperature as both daily min/max and current humidity as both morning/evening RH. It does not use weather history, rainfall, wetness duration, wind, nitrogen, canopy, or standing-water readings.</p>
+            {singleReadingEstimates.map((estimate) => (
+              <span key={estimate.disease}>
+                {t(`disease_${estimate.disease}`, { defaultValue: estimate.disease })}: {estimate.score == null ? 'No estimate' : `${estimate.score}/100 (${estimate.band}; ${estimate.confidence})`}
+                {estimate.missingInputs.length > 0 && `; missing: ${estimate.missingInputs.join(', ')}`}
+              </span>
+            ))}
+          </section>
         )}
         <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
           Clear saved sensor test data
