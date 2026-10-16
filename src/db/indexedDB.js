@@ -143,6 +143,21 @@ export async function getLatestSensorData() {
   const all = await db.getAll('sensorData');
   return all.length > 0 ? all[all.length - 1] : null;
 }
+
+export async function getSensorDataHistory() {
+  const db = await initDB();
+  return db.getAll('sensorData');
+}
+
+export async function clearSensorHistoryAndRiskScores() {
+  const db = await initDB();
+  const tx = db.transaction(['sensorData', 'riskScores'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('sensorData').clear(),
+    tx.objectStore('riskScores').clear(),
+  ]);
+  await tx.done;
+}
  
 // --- Sync / risk / presentation exports ---
  
@@ -377,4 +392,14 @@ export async function getPredictionsByFarm(farmId) {
   const db = await initDB();
   const rows = await db.getAllFromIndex('predictions', 'by-farm-id', farmId);
   return rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+
+// Returns the active farm's id, creating a default farm the first time.
+export async function getOrCreateActiveFarm() {
+  const existing = await getPreference('activeFarmId');
+  if (existing) return existing;
+
+  const farm = await saveFarmProfile({ name: 'My Farm' });
+  await setPreference('activeFarmId', farm.clientId);
+  return farm.clientId;
 }

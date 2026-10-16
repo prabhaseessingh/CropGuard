@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { getRecentPredictions, savePrediction } from '../db/indexedDB'
+import { getRecentPredictions, savePrediction, getOrCreateActiveFarm } from '../db/indexedDB'
 import { predictDiseaseOffline } from '../services/offlineInference'
 import Icon from '../components/Icon'
+import { downscaleImage } from '../utils/imageUtils.js'
+import ScanImage from '../components/ScanImage.jsx'
 
 const MAX_IMAGES = 3;
 const MAX_IMAGE_EDGE = 1600;
@@ -211,8 +213,12 @@ function Camera() {
 
     let record;
     try {
+      const farmId = await getOrCreateActiveFarm();
+      const firstPhoto = await (await fetch(allShots[0].dataUrl)).blob();
+      const imageBlob = await downscaleImage(firstPhoto);
       record = await savePrediction({
-        image: allShots[0].dataUrl,
+        farmId,
+        image: imageBlob,
         shotCount: allShots.length,
         diseaseLabel: null,
         confidence: null,
@@ -433,7 +439,7 @@ function Camera() {
           )}
           {recentScans.map((scan) => (
             <div className="list-row" key={scan.clientId}>
-              <img className="list-thumb" src={scan.image} alt="" />
+              <ScanImage className="list-thumb" image={scan.image} />
               <div style={{ flex: 1 }}>
                 <div className="scan-history-name">{scan.diseaseLabel ? t(`disease_${scan.diseaseLabel}`, { defaultValue: scan.diseaseLabel }) : t('analysis_pending')}</div>
                 <div className="scan-history-time">{formatTime(scan.createdAt)}</div>
