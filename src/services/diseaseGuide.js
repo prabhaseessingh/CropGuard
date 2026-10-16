@@ -1,8 +1,8 @@
-import englishGuide from '../../disease_prevention_and_best_practises/tomato-disease-guide-en.md?raw';
-import hindiGuide from '../../disease_prevention_and_best_practises/tomato-disease-guide-hi.md?raw';
-import punjabiGuide from '../../disease_prevention_and_best_practises/tomato-disease-guide-pa.md?raw';
-import bengaliGuide from '../../disease_prevention_and_best_practises/tomato-disease-guide-bn.md?raw';
-import tamilGuide from '../../disease_prevention_and_best_practises/tomato-disease-guide-ta.md?raw';
+import englishGuide from '../../disease_prevention_and_best_practises/rice-disease-guide-en.md?raw';
+import hindiGuide from '../../disease_prevention_and_best_practises/rice-disease-guide-hi.md?raw';
+import punjabiGuide from '../../disease_prevention_and_best_practises/rice-disease-guide-pa.md?raw';
+import bengaliGuide from '../../disease_prevention_and_best_practises/rice-disease-guide-bn.md?raw';
+import tamilGuide from '../../disease_prevention_and_best_practises/rice-disease-guide-ta.md?raw';
 
 const sourceByLanguage = {
   en: englishGuide,
@@ -13,10 +13,19 @@ const sourceByLanguage = {
 };
 
 const diseaseSectionIndex = {
-  septoria_leaf_spot: 0,
-  early_blight: 1,
-  bacterial_spot: 2,
-  late_blight: 3,
+  rice_blast: 0,
+  blast: 0,
+  brown_spot: 1,
+  bacterial_leaf_blight: 2,
+  rice_bacterial_leaf_blight: 2,
+  rice_tungro: 3,
+  tungro: 3,
+  sheath_blight: 4,
+  rice_hispa: 5,
+  hispa: 5,
+  rice_scald: 6,
+  leaf_scald: 6,
+  scald: 6,
 };
 
 function cleanMarkdown(value) {

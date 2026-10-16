@@ -18,8 +18,8 @@ function Prevention() {
   const [openSection, setOpenSection] = useState(null);
   const [showAll, setShowAll] = useState(false);
 
-  const diseaseSections = guide.sections.slice(0, 4);
-  const generalSection = guide.sections[4];
+  const diseaseSections = guide.sections.slice(0, -1);
+  const generalSection = guide.sections.at(-1);
   const visibleSections = showAll ? diseaseSections : diseaseSections.slice(0, 4);
 
   function toggleSection(title) {
