@@ -14,7 +14,7 @@ export default function Login() {
   const [otp, setOtp] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [activeField, setActiveField] = useState('phone');
-  const [lang, setLang] = useState('hi');
+  const [lang, setLang] = useState(i18n.language);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [otpSent, setOtpSent] = useState(false);

@@ -37,6 +37,11 @@ function App() {
   }, []);
 
   useEffect(() => {
+    document.documentElement.lang = i18n.resolvedLanguage || i18n.language;
+    document.title = t('brand_name');
+  }, [i18n.language, i18n.resolvedLanguage, t]);
+
+  useEffect(() => {
     // Global function for sensor integration -- contract unchanged.
     window.receiveSensorData = async (data) => {
       const allowed = ['temperature', 'humidity', 'soil_moisture', 'rainfall_mm'];

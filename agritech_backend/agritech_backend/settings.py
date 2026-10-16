@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
+import sys
 from datetime import timedelta
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -28,7 +29,7 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
 
 if not SECRET_KEY:
-    if DEBUG:
+    if DEBUG or 'test' in sys.argv or 'pytest' in sys.modules:
         SECRET_KEY = "development-only-change-me"
     else:
         raise RuntimeError("DJANGO_SECRET_KEY must be configured when DJANGO_DEBUG is false")
@@ -97,9 +98,7 @@ WSGI_APPLICATION = 'agritech_backend.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-import sys
-
-if 'test' in sys.argv or os.environ.get('USE_SQLITE') == '1':
+if 'test' in sys.argv or 'pytest' in sys.modules or os.environ.get('USE_SQLITE') == '1':
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
@@ -209,4 +208,3 @@ REST_FRAMEWORK = {
 }
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
-
