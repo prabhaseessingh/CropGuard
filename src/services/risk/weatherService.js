@@ -43,11 +43,13 @@ async function fetchPayload(lat, lon, fetchImpl) {
 /** A12: blend sensor and API per field; the sensor alone if the API has nothing. Returns provenance per field. */
 export function fuse(api, sensor) {
   const wm = CONFIG.sensor.weight, out = { ...api }, provenance = {};
-  for (const k of Object.keys(api)) provenance[k] = api[k] === null ? null : 'api';
+  const preferSensor = new Set(CONFIG.sensor.preferSensorFields);
+  for (const k of Object.keys(api)) provenance[k] = api[k] === null || api[k] === undefined ? null : 'api';
   for (const [k, sv] of Object.entries(sensor)) {
     if (sv === null || sv === undefined) continue;
     const w = wm[k] ?? wm.default;
     if (api[k] === null || api[k] === undefined) { out[k] = sv; provenance[k] = 'sensor'; }
+    else if (preferSensor.has(k)) { out[k] = sv; provenance[k] = 'sensor'; }
     else { out[k] = (1 - w) * api[k] + w * sv; provenance[k] = 'blend'; }
   }
   return { features: out, provenance };
@@ -55,7 +57,7 @@ export function fuse(api, sensor) {
 
 /**
  * @param {{lat:number, lon:number, farm?:Object, sensorRows?:Object[], now?:number, online?:boolean,
- *          fetchImpl?:Function, storage?:Storage}} o   farm = { cultivarResistance, nitrogenKgHa, denseCanopy, standingWater, observations }
+ *          fetchImpl?:Function, storage?:Storage}} o   farm = { cultivarResistance, denseCanopy, standingWater }
  * @returns {Promise<{input:Object|null, status:'live'|'cached'|'stale'|'sensor_only'|'manual_needed', ageHours:number|null, provenance:Object, extras:Object, notes:string[]}>}
  *          extras = non-scoring sensor summaries {soilTempC, compostTempC, compostTempMax72hC, waterFlowLitresPerMinute}
  */
@@ -71,12 +73,19 @@ export async function getConditions({
 
   if (!hasLocation) notes.push('Farm coordinates are not configured; using sensor data without live or cached weather.');
 
-  if (hasLocation && online && fetchImpl) {
+  const cached = hasLocation ? readCache(storage, lat, lon) : null;
+  const cacheAgeMs = cached ? now - cached.fetchedAt : Infinity;
+  const refreshMs = CONFIG.cache.refreshIntervalMinutes * 60 * 1000;
+  const cacheIsFresh = Boolean(cached && cacheAgeMs <= CONFIG.cache.maxAgeHours * 3.6e6);
+
+  if (hasLocation && online && fetchImpl && (!cacheIsFresh || cacheAgeMs >= refreshMs)) {
     try { payload = await fetchPayload(lat, lon, fetchImpl); status = 'live'; writeCache(storage, lat, lon, payload, now); }
     catch (e) { notes.push(`live fetch failed: ${e.message}`); }
+  } else if (hasLocation && online && cacheIsFresh) {
+    notes.push(`Using cached weather; next live refresh is due in about ${Math.ceil((refreshMs - cacheAgeMs) / 60000)} minute(s).`);
   }
-  if (hasLocation && !payload) {                    // A7
-    const c = readCache(storage, lat, lon);
+  if (hasLocation && online && !payload) {          // A7: use cache only while online; offline scoring is sensor-only.
+    const c = cached;
     if (c) {
       const ageH = (now - c.fetchedAt) / 3.6e6;
       if (ageH <= CONFIG.cache.maxAgeHours) { payload = c.payload; status = 'cached'; fetchedAt = c.fetchedAt; }
@@ -89,13 +98,33 @@ export async function getConditions({
   notes.push(...s.notes);
   if (!payload && !s.usable) return { input: null, status: 'manual_needed', ageHours: null, provenance: {}, extras: s.extras, notes };
 
-  const api = payload ? featuresFromPayload(payload) : Object.fromEntries(Object.keys(s.features).map((k) => [k, null]));
-  const { features, provenance } = s.usable ? fuse(api, s.features) : { features: api, provenance: Object.fromEntries(Object.keys(api).map((k) => [k, api[k] === null ? null : 'api'])) };
+  const api = payload
+    ? featuresFromPayload(payload)
+    : Object.fromEntries(Object.keys(s.features).map((k) => [k, null]));
+  const { features, provenance } = s.usable
+    ? fuse(api, s.features)
+    : {
+        features: api,
+        provenance: Object.fromEntries(Object.keys(api).map((k) => [k, api[k] === null || api[k] === undefined ? null : 'api'])),
+      };
 
   const input = normalizeInput({
     ...features, ...farm,
     source: status === 'live' ? DATA_SOURCES.LIVE : payload ? DATA_SOURCES.CACHED : DATA_SOURCES.SENSOR,
     fetchedAt,
   });
-  return { input, status: payload ? status : 'sensor_only', ageHours: payload ? Math.round(((now - fetchedAt) / 3.6e6) * 10) / 10 : null, provenance, extras: s.extras, notes };
+  const resultStatus = payload ? status : 'sensor_only';
+  const resultSource = payload
+    ? (status === 'live' ? DATA_SOURCES.LIVE : DATA_SOURCES.CACHED)
+    : DATA_SOURCES.SENSOR;
+  input.source = resultSource;
+  return {
+    input,
+    status: resultStatus,
+    ageHours: payload ? Math.round(((now - fetchedAt) / 3.6e6) * 10) / 10 : null,
+    provenance,
+    extras: s.extras,
+    sensorDiagnostics: s.diagnostics,
+    notes,
+  };
 }

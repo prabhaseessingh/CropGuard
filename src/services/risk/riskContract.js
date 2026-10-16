@@ -46,12 +46,11 @@ export const CONFIDENCE = Object.freeze({ FULL: 'full', PARTIAL: 'partial', INSU
  * @property {number|null} windSpeed          UNIT TBD: v1 thresholds (5, 10) must be checked against its source
  * @property {number|null} solarRadiation     UNIT TBD: v1 thresholds (250/300/350) must be checked against its source
  * @property {number|null} sunshineHours
- * @property {number|null} leafWetnessHours   estimated (hours with RH>=90% or rain), not measured
- * @property {number|null} nitrogenKgHa       ideally derived from the inputUsage store, else farmer entry
+ * @property {number|null} leafWetnessHours   measured from plate when available; otherwise estimated from weather RH/rain
  * @property {boolean|null} denseCanopy       close spacing / high seeding rate (from farmProfiles, else farmer toggle)
  * @property {boolean|null} standingWater     field currently flooded / waterlogged (farmer toggle)
  * @property {'susceptible'|'medium'|'resistant'} cultivarResistance   default 'medium'
- * @property {'live'|'cached'|'manual'} source
+ * @property {'live'|'cached'|'sensor'|'manual'} source
  * @property {number} fetchedAt               epoch ms
  * @property {string} [presetId]
  */
@@ -73,7 +72,7 @@ export const CONFIDENCE = Object.freeze({ FULL: 'full', PARTIAL: 'partial', INSU
  * @property {number} multiplier                cultivar x observation multiplier applied
  * @property {'strong'|'moderate'|'weak'} evidence   how well weather alone is known to drive this disease/pest
  * @property {boolean} capped                   true if the score was held down by an evidence cap
- * @property {'live'|'cached'|'manual'} source
+ * @property {'live'|'cached'|'sensor'|'manual'} source
  * @property {number} computedAt
  * @property {number} [dataAgeHours]
  */
@@ -93,7 +92,6 @@ export function normalizeInput(raw) {
     solarRadiation: clampOrNull(raw.solarRadiation, 0, 1500),
     sunshineHours: clampOrNull(raw.sunshineHours, 0, 24),
     leafWetnessHours: clampOrNull(raw.leafWetnessHours, 0, 24),
-    nitrogenKgHa: clampOrNull(raw.nitrogenKgHa, 0, 1000),
     denseCanopy: typeof raw.denseCanopy === 'boolean' ? raw.denseCanopy : null,
     standingWater: typeof raw.standingWater === 'boolean' ? raw.standingWater : null,
     cultivarResistance: CULTIVAR_MULTIPLIER[raw.cultivarResistance] ? raw.cultivarResistance : CULTIVAR.MEDIUM,
