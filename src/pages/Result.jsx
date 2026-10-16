@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { getCachedRiskScores, getRecentPredictions, savePrediction } from '../db/indexedDB'
+import { getCachedRiskScores, getRecentPredictions, getPreference, savePrediction } from '../db/indexedDB'
 import { submitPredictionFeedback } from '../services/api'
 import { getRiceRemedyPlan, normalizeRiceDiseaseLabel } from '../services/riceRemedies'
 import Icon from '../components/Icon'
+import { PRESENTATION_RISK_SCORES } from '../services/presentationData'
 
 function Result() {
   const { t } = useTranslation();
@@ -18,9 +19,10 @@ function Result() {
   useEffect(() => {
     let active = true;
     async function loadResult() {
-      const [predictionResult, riskResult] = await Promise.allSettled([
+      const [predictionResult, riskResult, presentationModeResult] = await Promise.allSettled([
         getRecentPredictions(1),
         getCachedRiskScores(),
+        getPreference('presentationMode'),
       ]);
       if (!active) return;
 
@@ -33,7 +35,9 @@ function Result() {
       }
 
       if (riskResult.status === 'fulfilled') {
-        setRiskScores(riskResult.value);
+        setRiskScores(presentationModeResult.status === 'fulfilled' && presentationModeResult.value
+          ? [...riskResult.value, ...PRESENTATION_RISK_SCORES]
+          : riskResult.value);
       } else {
         setRiskLoadFailed(true);
       }
@@ -45,7 +49,7 @@ function Result() {
 
   async function giveFeedback(wasCorrect) {
     setFeedbackGiven(true);
-    if (!prediction) return;
+    if (!prediction || prediction.source === 'presentation') return;
     try {
       await submitPredictionFeedback(prediction.clientId, wasCorrect);
     } catch {
@@ -122,11 +126,26 @@ function Result() {
       diseaseRisk?.band || diseaseRisk?.risk_band || diseaseRisk?.riskLevel || diseaseRisk?.riskBand,
     )
     : null;
+  const isPresentationPrediction = prediction.source === 'presentation';
+  const isPresentationRiceBlast = isPresentationPrediction && remedyPlan?.disease === 'rice_blast';
+  const remedyUrgency = isPresentationRiceBlast
+    ? t('presentation_blast_high_urgency')
+    : remedyPlan?.urgency;
+  const remedyActions = isPresentationRiceBlast
+    ? [t('presentation_blast_high_action')]
+    : remedyPlan?.actions || [];
+  const remedyLowInputOption = isPresentationRiceBlast
+    ? t('presentation_blast_low_input')
+    : remedyPlan?.lowInputOption;
 
   return (
     <div className="page page-enter">
       <h1>{t('result_title')}</h1>
       <p className="page-subtitle">{t('result_subtitle')}</p>
+
+      {isPresentationPrediction && (
+        <div className="quality-warning" role="note">{t('presentation_result_help')}</div>
+      )}
 
       <div className="card">
         <div className="card-label">{t('detected_disease')}</div>
@@ -172,11 +191,11 @@ function Result() {
 
           <div className="rice-urgency-card">
             <Icon name={remedyPlan.riskLevel === 'critical' || remedyPlan.riskLevel === 'high' ? 'alert' : 'info'} size={19} />
-            <p>{remedyPlan.urgency}</p>
+            <p>{remedyUrgency}</p>
           </div>
 
           <div className="rice-action-list">
-            {remedyPlan.actions.map((action, index) => (
+            {remedyActions.map((action, index) => (
               <article className="rice-action-card" key={`${remedyPlan.disease}-${index}`}>
                 <span className="rice-action-number">{index + 1}</span>
                 <div>
@@ -189,7 +208,7 @@ function Result() {
               <span className="rice-action-icon"><Icon name="leaf" size={19} /></span>
               <div>
                 <span className="rice-action-label">{t('rice_low_input_option')}</span>
-                <p>{remedyPlan.lowInputOption}</p>
+                <p>{remedyLowInputOption}</p>
               </div>
             </article>
           </div>
@@ -203,7 +222,7 @@ function Result() {
         </div>
       )}
 
-      {!feedbackGiven ? (
+      {!isPresentationPrediction && !feedbackGiven ? (
         <div style={{ display: 'flex', gap: '0.6rem', marginTop: '1rem' }}>
           <button className="btn btn-secondary" style={{ flex: 1 }} onClick={() => giveFeedback(true)}>
             <Icon name="thumbsUp" size={18} /> {t('correct')}
@@ -212,9 +231,9 @@ function Result() {
             <Icon name="thumbsDown" size={18} /> {t('incorrect')}
           </button>
         </div>
-      ) : (
+      ) : !isPresentationPrediction ? (
         <p style={{ color: 'var(--ink-muted)', fontSize: '0.9rem', marginTop: '0.8rem' }}>{t('feedback_thanks')}</p>
-      )}
+      ) : null}
     </div>
   )
 }

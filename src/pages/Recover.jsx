@@ -18,7 +18,28 @@ import { api } from '../services/api';
 import { calculateFarmCircularityIndex, getAvailableNutrientCredits } from '../services/circularity';
 
 export default function Recover() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = {
+    en: 'en-IN',
+    hi: 'hi-IN',
+    pa: 'pa-IN',
+    bn: 'bn-IN',
+    ta: 'ta-IN',
+  }[i18n.resolvedLanguage?.split('-')[0]] || 'en-IN';
+  const formatNumber = (value, options = {}) => new Intl.NumberFormat(locale, options).format(value ?? 0);
+  const formatDate = (value) => new Intl.DateTimeFormat(locale, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(value));
+  const formatCropName = (crop) => t(`crop_${crop}`, {
+    defaultValue: CROP_AGRONOMIC_PROFILES[crop]?.name || crop,
+  });
+  const formatStreamName = (stream) => t({
+    compost: 'stream_composting',
+    mulch: 'stream_mulching',
+    biochar: 'stream_biochar',
+  }[stream] || stream, { defaultValue: stream });
 
   // Input states
   const [selectedCrop, setSelectedCrop] = useState('rice');
@@ -319,8 +340,10 @@ export default function Recover() {
                 }}
                 onClick={() => handleSelectCrop(key)}
               >
-                <span>{profile.name}</span>
-                <small style={{ fontSize: '0.68rem', color: 'var(--ink-muted)' }}>{profile.residueName.split(' ')[0]}</small>
+                <span>{formatCropName(key)}</span>
+                <small style={{ fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
+                  {t(`crop_residue_${key}`, { defaultValue: profile.residueName.split(' ')[0] })}
+                </small>
               </button>
             );
           })}
@@ -507,7 +530,9 @@ export default function Recover() {
               {t('gross_theoretical', { defaultValue: 'Gross Residue' })}
             </span>
             <strong style={{ fontSize: '1.2rem', color: 'var(--vine-deep)' }}>{biomass.grossResidueDryTonnes} t</strong>
-            <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>({biomass.grossResidueFreshTonnes} t fresh)</small>
+            <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
+              {t('fresh_tonnes_note', { value: formatNumber(biomass.grossResidueFreshTonnes) })}
+            </small>
           </div>
 
           <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '8px' }}>
@@ -515,7 +540,9 @@ export default function Recover() {
               {t('collectable_residue', { defaultValue: 'Collectable' })}
             </span>
             <strong style={{ fontSize: '1.2rem', color: 'var(--vine)' }}>{biomass.collectableDryTonnes} t</strong>
-            <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>({biomass.collectableEfficiencyPct}% field baling)</small>
+            <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
+              {t('field_baling_note', { percentage: formatNumber(biomass.collectableEfficiencyPct) })}
+            </small>
           </div>
 
           <div style={{ padding: '0.5rem', background: 'var(--leaf-soft)', borderRadius: '8px' }}>
@@ -523,7 +550,7 @@ export default function Recover() {
               {t('suitable_biomass', { defaultValue: 'Suitable Clean' })}
             </span>
             <strong style={{ fontSize: '1.25rem', color: 'var(--vine-deep)' }}>{biomass.suitableCleanDryTonnes} t</strong>
-            <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--vine)' }}>Dry Matter Base</small>
+            <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--vine)' }}>{t('dry_matter_base')}</small>
           </div>
         </div>
       </div>
@@ -543,14 +570,14 @@ export default function Recover() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: '0.2rem' }}>
           <div>
             <span style={{ fontSize: '1.7rem', fontWeight: '800', color: 'var(--vine-deep)', fontFamily: 'var(--font-display)' }}>
-              ₹{summary.totalEconomicValueInr.toLocaleString('en-IN')}
+              {formatNumber(summary.totalEconomicValueInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}
             </span>
             <span style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', marginLeft: '0.4rem' }}>
               {t('combined_economic_value', { defaultValue: 'fertilizer savings + carbon credit' })}
             </span>
           </div>
           <span className="step-count" style={{ background: 'var(--vine)', color: '#fff' }}>
-            {summary.totalCo2eClimateBenefitTonnes} t CO₂e Net
+            {t('net_co2e_total', { value: formatNumber(summary.totalCo2eClimateBenefitTonnes) })}
           </span>
         </div>
       </div>
@@ -594,7 +621,7 @@ export default function Recover() {
               <h2 style={{ fontSize: '1.3rem', marginTop: '0.15rem' }}>{t('compost_manure_credits', { defaultValue: 'Compost & Fertilizer Credits' })}</h2>
             </div>
             <span className="status-pill status-synced">
-              <Icon name="check" size={14} /> ₹{composting.financialSavingsInr.toLocaleString('en-IN')} {t('saved', { defaultValue: 'Saved' })}
+              <Icon name="check" size={14} /> {formatNumber(composting.financialSavingsInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })} {t('saved', { defaultValue: 'Saved' })}
             </span>
           </div>
 
@@ -607,41 +634,43 @@ export default function Recover() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem', margin: '0.9rem 0' }}>
             <div style={{ padding: '0.6rem', background: 'var(--surface-alt)', borderRadius: '8px' }}>
               <span style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
-                Finished Compost Yield
+                {t('finished_compost_yield')}
               </span>
-              <strong style={{ fontSize: '1.15rem', color: 'var(--vine)' }}>{composting.finishedCompostMoistTonnes} Tonnes</strong>
-              <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>at {composting.moisturePct}% moisture</small>
+              <strong style={{ fontSize: '1.15rem', color: 'var(--vine)' }}>{formatNumber(composting.finishedCompostMoistTonnes)} {t('tonnes_unit')}</strong>
+              <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
+                {t('at_moisture', { percentage: formatNumber(composting.moisturePct) })}
+              </small>
             </div>
 
             <div style={{ padding: '0.6rem', background: 'var(--leaf-soft)', borderRadius: '8px' }}>
               <span style={{ fontSize: '0.72rem', color: 'var(--vine-deep)', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
-                Financial Savings (INR)
+                {t('financial_savings_inr')}
               </span>
-              <strong style={{ fontSize: '1.25rem', color: 'var(--vine-deep)' }}>₹{composting.financialSavingsInr.toLocaleString('en-IN')}</strong>
-              <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--vine)' }}>subsidized retail value</small>
+              <strong style={{ fontSize: '1.25rem', color: 'var(--vine-deep)' }}>{formatNumber(composting.financialSavingsInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}</strong>
+              <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--vine)' }}>{t('subsidized_retail_value')}</small>
             </div>
           </div>
 
           {/* Plant Available Nutrients */}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', marginBottom: '0.4rem' }}>
-              Season 1 Plant-Available Nutrients (ICAR-IARI Mineralization):
+              {t('season_one_nutrients')}
             </span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem', textAlign: 'center' }}>
               <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Nitrogen (N)</span>
-                <strong>{composting.nPlantAvailableKg} kg</strong>
-                <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>({composting.nGrossKg} kg total)</small>
+                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('nutrient_n')}</span>
+                <strong>{formatNumber(composting.nPlantAvailableKg)} kg</strong>
+                <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>{t('nutrient_total', { value: formatNumber(composting.nGrossKg) })}</small>
               </div>
               <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Phosphorus (P₂O₅)</span>
-                <strong>{composting.p2o5PlantAvailableKg} kg</strong>
-                <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>({composting.p2o5GrossKg} kg total)</small>
+                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('nutrient_p2o5')}</span>
+                <strong>{formatNumber(composting.p2o5PlantAvailableKg)} kg</strong>
+                <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>{t('nutrient_total', { value: formatNumber(composting.p2o5GrossKg) })}</small>
               </div>
               <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Potassium (K₂O)</span>
-                <strong>{composting.k2oPlantAvailableKg} kg</strong>
-                <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>({composting.k2oGrossKg} kg total)</small>
+                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('nutrient_k2o')}</span>
+                <strong>{formatNumber(composting.k2oPlantAvailableKg)} kg</strong>
+                <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>{t('nutrient_total', { value: formatNumber(composting.k2oGrossKg) })}</small>
               </div>
             </div>
           </div>
@@ -649,22 +678,22 @@ export default function Recover() {
           {/* Commercial Fertilizer Bags Equivalent */}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', marginBottom: '0.4rem' }}>
-              Commercial Fertilizer Substitution Equivalent:
+              {t('fertilizer_substitution_equivalent')}
             </span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem', textAlign: 'center' }}>
               <div style={{ padding: '0.4rem', border: '1px solid var(--border)', borderRadius: '6px' }}>
                 <strong style={{ fontSize: '1rem', color: 'var(--vine)' }}>{composting.equivalentUreaBags45kg}</strong>
-                <span style={{ fontSize: '0.68rem', display: 'block', color: 'var(--ink-muted)' }}>Bags Urea (45kg)</span>
+                <span style={{ fontSize: '0.68rem', display: 'block', color: 'var(--ink-muted)' }}>{t('fertilizer_bags_urea')}</span>
                 <small style={{ fontSize: '0.68rem', color: 'var(--ink)' }}>₹{composting.financialSavingsBreakdown.ureaInr}</small>
               </div>
               <div style={{ padding: '0.4rem', border: '1px solid var(--border)', borderRadius: '6px' }}>
                 <strong style={{ fontSize: '1rem', color: 'var(--vine)' }}>{composting.equivalentDapBags50kg}</strong>
-                <span style={{ fontSize: '0.68rem', display: 'block', color: 'var(--ink-muted)' }}>Bags DAP (50kg)</span>
+                <span style={{ fontSize: '0.68rem', display: 'block', color: 'var(--ink-muted)' }}>{t('fertilizer_bags_dap')}</span>
                 <small style={{ fontSize: '0.68rem', color: 'var(--ink)' }}>₹{composting.financialSavingsBreakdown.dapInr}</small>
               </div>
               <div style={{ padding: '0.4rem', border: '1px solid var(--border)', borderRadius: '6px' }}>
                 <strong style={{ fontSize: '1rem', color: 'var(--vine)' }}>{composting.equivalentMopBags50kg}</strong>
-                <span style={{ fontSize: '0.68rem', display: 'block', color: 'var(--ink-muted)' }}>Bags MOP (50kg)</span>
+                <span style={{ fontSize: '0.68rem', display: 'block', color: 'var(--ink-muted)' }}>{t('fertilizer_bags_mop')}</span>
                 <small style={{ fontSize: '0.68rem', color: 'var(--ink)' }}>₹{composting.financialSavingsBreakdown.mopInr}</small>
               </div>
             </div>
@@ -710,10 +739,10 @@ export default function Recover() {
                     Water Conserved
                   </span>
                   <strong style={{ fontSize: '1.2rem', color: '#1a5f7a' }}>
-                    {(mulching.waterSavedLiters / 1000).toLocaleString('en-IN')} kL
+                    {formatNumber(mulching.waterSavedLiters / 1000)} kL
                   </strong>
                   <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
-                    ({mulching.waterSavedM3.toLocaleString('en-IN')} m³ total)
+                    ({formatNumber(mulching.waterSavedM3)} m³ total)
                   </small>
                 </div>
 
@@ -789,7 +818,7 @@ export default function Recover() {
               <span style={{ fontSize: '0.72rem', color: '#6b4a0f', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
                 Carbon Credit Value (VCM)
               </span>
-              <strong style={{ fontSize: '1.25rem', color: '#6b4a0f' }}>₹{biochar.carbonCreditPotentialInr.toLocaleString('en-IN')}</strong>
+              <strong style={{ fontSize: '1.25rem', color: '#6b4a0f' }}>{formatNumber(biochar.carbonCreditPotentialInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}</strong>
               <small style={{ display: 'block', fontSize: '0.68rem', color: '#6b4a0f' }}>@ ₹1,800/tCO₂e (CORC)</small>
             </div>
           </div>
@@ -860,7 +889,8 @@ export default function Recover() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginTop: '0.5rem' }}>
             {savedLogs.map((log) => {
               const summaryData = log.calculationData?.summary;
-              const dateStr = log.date ? new Date(log.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+              const dateStr = log.date ? formatDate(log.date) : '';
+              const cropName = formatCropName(log.crop);
               return (
                 <div
                   key={log.clientId}
@@ -875,13 +905,22 @@ export default function Recover() {
                   }}
                 >
                   <div>
-                    <strong style={{ fontSize: '0.95rem' }}>{log.cropName || log.crop} ({log.quantity} t dry)</strong>
+                    <strong style={{ fontSize: '0.95rem' }}>
+                      {t('residue_batch_title', {
+                        crop: cropName,
+                        quantity: formatNumber(log.quantity, { maximumFractionDigits: 2 }),
+                        unit: t('unit_tonnes_dry'),
+                      })}
+                    </strong>
                     <div style={{ fontSize: '0.75rem', color: 'var(--ink-muted)' }}>
-                      <span>Stream: {log.disposal}</span> • <span>{dateStr}</span>
+                      {t('residue_batch_stream_date', { stream: formatStreamName(log.disposal), date: dateStr })}
                     </div>
                     {summaryData && (
                       <small style={{ fontSize: '0.72rem', color: 'var(--vine)', fontWeight: '700' }}>
-                        Value: ₹{summaryData.totalEconomicValueInr?.toLocaleString('en-IN')} • {summaryData.totalCo2eClimateBenefitTonnes} t CO₂e
+                        {t('residue_batch_value', {
+                          value: formatNumber(summaryData.totalEconomicValueInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }),
+                          co2e: formatNumber(summaryData.totalCo2eClimateBenefitTonnes, { maximumFractionDigits: 2 }),
+                        })}
                       </small>
                     )}
                   </div>
@@ -890,7 +929,7 @@ export default function Recover() {
                     className="btn-icon"
                     style={{ minWidth: '36px', minHeight: '36px', borderRadius: '8px', color: 'var(--tomato)' }}
                     onClick={() => handleDeleteLog(log.clientId)}
-                    aria-label="Delete entry"
+                    aria-label={t('delete_residue_entry')}
                   >
                     <Icon name="trash" size={16} />
                   </button>
@@ -935,10 +974,10 @@ export default function Recover() {
         </div>
 
         <div className="fci-stat-grid">
-          <div><strong>{circularity.totals.suitableDryTonnes.toLocaleString('en-IN', { maximumFractionDigits: 1 })} t</strong><span>{t('fci_residue_recovered', { defaultValue: 'Suitable residue recorded' })}</span></div>
-          <div><strong>{Object.values(circularity.totals.nutrientsAppliedKg).reduce((sum, value) => sum + value, 0).toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg</strong><span>{t('fci_nutrients_reused', { defaultValue: 'Nutrients reused' })}</span></div>
-          <div><strong>{circularity.totals.waterSavedLiters.toLocaleString('en-IN', { maximumFractionDigits: 0 })} L</strong><span>{t('fci_water_saved', { defaultValue: 'Water saved via mulch' })}</span></div>
-          <div><strong>{circularity.totals.durableCarbonTonnes.toLocaleString('en-IN', { maximumFractionDigits: 2 })} t</strong><span>{t('fci_durable_carbon_stored', { defaultValue: 'Durable CO₂e stored' })}</span></div>
+          <div><strong>{formatNumber(circularity.totals.suitableDryTonnes, { maximumFractionDigits: 1 })} t</strong><span>{t('fci_residue_recovered', { defaultValue: 'Suitable residue recorded' })}</span></div>
+          <div><strong>{formatNumber(Object.values(circularity.totals.nutrientsAppliedKg).reduce((sum, value) => sum + value, 0), { maximumFractionDigits: 1 })} kg</strong><span>{t('fci_nutrients_reused', { defaultValue: 'Nutrients reused' })}</span></div>
+          <div><strong>{formatNumber(circularity.totals.waterSavedLiters, { maximumFractionDigits: 0 })} L</strong><span>{t('fci_water_saved', { defaultValue: 'Water saved via mulch' })}</span></div>
+          <div><strong>{formatNumber(circularity.totals.durableCarbonTonnes, { maximumFractionDigits: 2 })} t</strong><span>{t('fci_durable_carbon_stored', { defaultValue: 'Durable CO₂e stored' })}</span></div>
         </div>
 
         <div className="nutrient-planner">
@@ -957,8 +996,8 @@ export default function Recover() {
             <label>
               <span>{t('next_crop_label', { defaultValue: 'Next crop' })}</span>
               <select value={cycleCrop} onChange={(event) => setCycleCrop(event.target.value)}>
-                {Object.entries(CROP_AGRONOMIC_PROFILES).map(([key, profile]) => (
-                  <option key={key} value={key}>{profile.name}</option>
+                {Object.keys(CROP_AGRONOMIC_PROFILES).map((key) => (
+                  <option key={key} value={key}>{formatCropName(key)}</option>
                 ))}
               </select>
             </label>
@@ -968,7 +1007,7 @@ export default function Recover() {
               { key: 'k2o', label: 'K₂O', name: t('potassium_required', { defaultValue: 'Potassium (K₂O) required' }) },
             ].map((nutrient) => (
               <label key={nutrient.key}>
-                <span>{nutrient.name} · {availableCredits.totals[nutrient.key].toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg {t('available', { defaultValue: 'available' })}</span>
+                <span>{nutrient.name} · {formatNumber(availableCredits.totals[nutrient.key], { maximumFractionDigits: 1 })} kg {t('available', { defaultValue: 'available' })}</span>
                 <div className="input-plan-number">
                   <input
                     type="number"
@@ -992,8 +1031,8 @@ export default function Recover() {
             ].map((nutrient) => (
               <div key={nutrient.key}>
                 <span>{nutrient.label}</span>
-                <strong>{inputPlanPreview.remaining[nutrient.key].toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg {t('inputs_remaining', { defaultValue: 'to source' })}</strong>
-                <small>{inputPlanPreview.applied[nutrient.key].toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg {t('credit_applied', { defaultValue: 'credit applied' })}</small>
+                <strong>{formatNumber(inputPlanPreview.remaining[nutrient.key], { maximumFractionDigits: 1 })} kg {t('inputs_remaining', { defaultValue: 'to source' })}</strong>
+                <small>{formatNumber(inputPlanPreview.applied[nutrient.key], { maximumFractionDigits: 1 })} kg {t('credit_applied', { defaultValue: 'credit applied' })}</small>
               </div>
             ))}
           </div>
@@ -1012,9 +1051,9 @@ export default function Recover() {
             <p className="input-plan-confirmation" role="status">
               {t('cycle_plan_saved', { defaultValue: 'Cycle plan saved.' })}{' '}
               {t('inputs_after_credits', { defaultValue: 'Inputs to source after credits:' })}{' '}
-              N {lastInputPlan.remainingInputsKg.n.toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg ·
-              P₂O₅ {lastInputPlan.remainingInputsKg.p2o5.toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg ·
-              K₂O {lastInputPlan.remainingInputsKg.k2o.toLocaleString('en-IN', { maximumFractionDigits: 1 })} kg
+              N {formatNumber(lastInputPlan.remainingInputsKg.n, { maximumFractionDigits: 1 })} kg ·
+              P₂O₅ {formatNumber(lastInputPlan.remainingInputsKg.p2o5, { maximumFractionDigits: 1 })} kg ·
+              K₂O {formatNumber(lastInputPlan.remainingInputsKg.k2o, { maximumFractionDigits: 1 })} kg
             </p>
           )}
           {ledgerError && <p className="input-plan-error" role="alert">{ledgerError}</p>}
@@ -1030,20 +1069,20 @@ export default function Recover() {
           ) : (
             <div className="ledger-entry-list">
               {ledgerEntries.slice(0, 8).map((entry) => {
-                const entryDate = new Date(entry.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+                const entryDate = formatDate(entry.date);
                 if (entry.type === 'credit') {
                   const remaining = availableCredits.byCredit.get(entry.clientId) || { n: 0, p2o5: 0, k2o: 0 };
                   return (
                     <div className="ledger-entry" key={entry.clientId}>
                       <span className="ledger-entry-icon"><Icon name="plus" size={17} /></span>
                       <div className="ledger-entry-main">
-                        <strong>{entry.sourceCrop ? CROP_AGRONOMIC_PROFILES[entry.sourceCrop]?.name || entry.sourceCrop : t('residue_credit', { defaultValue: 'Residue nutrient credit' })}</strong>
+                        <strong>{entry.sourceCrop ? formatCropName(entry.sourceCrop) : t('residue_credit', { defaultValue: 'Residue nutrient credit' })}</strong>
                         <span>{t('credit_added_on', { defaultValue: 'Credit added' })} · {entryDate}</span>
-                        <small>N {entry.nutrientsKg.n.toFixed(1)} kg · P₂O₅ {entry.nutrientsKg.p2o5.toFixed(1)} kg · K₂O {entry.nutrientsKg.k2o.toFixed(1)} kg</small>
+                        <small>N {formatNumber(entry.nutrientsKg.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · P₂O₅ {formatNumber(entry.nutrientsKg.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · K₂O {formatNumber(entry.nutrientsKg.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</small>
                       </div>
                       <strong className="ledger-remaining">
                         {t('credit_balance', { defaultValue: 'Available' })}<br />
-                        N {remaining.n.toFixed(1)} · P {remaining.p2o5.toFixed(1)} · K {remaining.k2o.toFixed(1)} kg
+                        N {formatNumber(remaining.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · P {formatNumber(remaining.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · K {formatNumber(remaining.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg
                       </strong>
                     </div>
                   );
@@ -1052,13 +1091,13 @@ export default function Recover() {
                   <div className="ledger-entry" key={entry.clientId}>
                     <span className="ledger-entry-icon plan"><Icon name="check" size={17} /></span>
                     <div className="ledger-entry-main">
-                      <strong>{t('cycle_plan_for', { defaultValue: 'Next-cycle plan' })} · {CROP_AGRONOMIC_PROFILES[entry.crop]?.name || entry.crop}</strong>
+                      <strong>{t('cycle_plan_for', { defaultValue: 'Next-cycle plan' })} · {formatCropName(entry.crop)}</strong>
                       <span>{t('credits_applied_on', { defaultValue: 'Credits applied' })} · {entryDate}</span>
-                      <small>N {entry.appliedNutrientsKg.n.toFixed(1)} kg · P₂O₅ {entry.appliedNutrientsKg.p2o5.toFixed(1)} kg · K₂O {entry.appliedNutrientsKg.k2o.toFixed(1)} kg</small>
+                      <small>N {formatNumber(entry.appliedNutrientsKg.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · P₂O₅ {formatNumber(entry.appliedNutrientsKg.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · K₂O {formatNumber(entry.appliedNutrientsKg.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</small>
                     </div>
                     <strong className="ledger-remaining plan-remaining">
                       {t('inputs_remaining', { defaultValue: 'To source' })}<br />
-                      N {entry.remainingInputsKg.n.toFixed(1)} · P {entry.remainingInputsKg.p2o5.toFixed(1)} · K {entry.remainingInputsKg.k2o.toFixed(1)} kg
+                      N {formatNumber(entry.remainingInputsKg.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · P {formatNumber(entry.remainingInputsKg.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · K {formatNumber(entry.remainingInputsKg.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg
                     </strong>
                   </div>
                 );

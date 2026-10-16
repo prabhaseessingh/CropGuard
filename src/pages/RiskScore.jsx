@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
@@ -6,6 +6,7 @@ import { getConditions } from '../services/risk/weatherService.js';
 import { toRiskScoreRecords } from '../services/risk/riskContract.js';
 import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
+import { PRESENTATION_RISK_SCORES } from '../services/presentationData';
 
 // Preserved exactly -- must match the ESP32 firmware's advertised service.
 const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
@@ -42,9 +43,21 @@ function RiskScore() {
   const [weatherLocation, setWeatherLocation] = useState(null);
   const [locationStatus, setLocationStatus] = useState('');
   const [presentationScenarios, setPresentationScenarios] = useState([]);
+  const [presentationMode, setPresentationMode] = useState(null);
 
-  async function recalculateFromSensorHistory() {
+  const recalculateFromSensorHistory = useCallback(async () => {
     try {
+      const presentationEnabled = await getPreference('presentationMode');
+      setPresentationMode(presentationEnabled === true);
+      if (presentationEnabled) {
+        setPresentationScenarios(await getPresentationScenarios());
+        setRiskScores(PRESENTATION_RISK_SCORES);
+        setRiskNotes([]);
+        setRiskProvenance({});
+        setRiskStatus(t('risk_demo_active'));
+        return;
+      }
+      setPresentationScenarios([]);
       const [savedRows, savedLocation] = await Promise.all([
         getSensorDataHistory(),
         getPreference('riskWeatherLocation'),
@@ -72,20 +85,16 @@ function RiskScore() {
       setRiskScores([]);
       setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
     }
-  }
+  }, [t]);
 
   useEffect(() => {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
     async function initialize() {
-      const [presentationMode, savedLocation] = await Promise.all([
-        getPreference('presentationMode'),
-        getPreference('riskWeatherLocation'),
-      ]);
+      const savedLocation = await getPreference('riskWeatherLocation');
       if (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon)) {
         setWeatherLocation(savedLocation);
       }
-      if (presentationMode) setPresentationScenarios(await getPresentationScenarios());
       refresh();
     }
     initialize();
@@ -94,7 +103,7 @@ function RiskScore() {
       active = false;
       window.removeEventListener('sensorDataUpdated', refresh);
     };
-  }, []);
+  }, [recalculateFromSensorHistory]);
 
   async function useDeviceLocationForWeather() {
     if (!navigator.geolocation) {
@@ -174,17 +183,19 @@ function RiskScore() {
       <h1>{t('risk_title')}</h1>
       <p className="page-subtitle">{t('risk_subtitle')}</p>
 
-      <div className="card">
-        <div className="card-label">Weather location</div>
-        <p className="settings-note">
-          Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
-          {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
-        </p>
-        <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
-          Use this device's location
-        </button>
-        {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
-      </div>
+      {presentationMode === false && (
+        <div className="card">
+          <div className="card-label">Weather location</div>
+          <p className="settings-note">
+            Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
+            {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
+          </p>
+          <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
+            Use this device's location
+          </button>
+          {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+        </div>
+      )}
 
       {presentationScenarios.length > 0 && (
         <div className="card presentation-table-card">
@@ -241,8 +252,8 @@ function RiskScore() {
           </div>
           </button>
           <p className="settings-note">
-            Confidence: {r.confidence}. Band: {r.band || 'not available'}.
-            {r.missingInputs?.length > 0 && ` Missing: ${r.missingInputs.join(', ')}.`}
+            {t('risk_band_label', { band: t(`risk_band_${r.band}`, { defaultValue: r.band || 'not available' }) })}
+            {r.missingInputs?.length > 0 && ` ${t('risk_missing_inputs', { defaultValue: 'Missing' })}: ${r.missingInputs.join(', ')}.`}
           </p>
           {expanded === r.disease && (
             <div className="disease-why">{t(`risk_explanation_${r.disease}`, { defaultValue: r.explanation })}</div>
@@ -250,7 +261,7 @@ function RiskScore() {
         </div>
       ))}
 
-      <div className="card" style={{ marginTop: '1rem' }}>
+      {presentationMode === false && <div className="card" style={{ marginTop: '1rem' }}>
         <div className="card-label">{t('connect_sensor')}</div>
         <button className="btn btn-secondary" style={{ width: '100%', marginTop: '0.5rem' }} onClick={connectToNode}>
           <Icon name="sensor" size={19} /> {t('connect_sensor')}
@@ -270,7 +281,7 @@ function RiskScore() {
         <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
           Clear saved sensor test data
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { BrowserRouter, Routes, Route, NavLink } from 'react-router-dom'
 import { useEffect, useState } from 'react'
-import { addSensorData, setPreference } from './db/indexedDB'
+import { addSensorData, getPreference, setPreference } from './db/indexedDB'
 import Home from './pages/Home'
 import Camera from './pages/Camera'
 import RiskScore from './pages/RiskScore'
@@ -18,6 +18,20 @@ function App() {
   // online is hiding the one piece of state that most affects what they
   // should expect from it -- this was entirely missing before.
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [presentationMode, setPresentationMode] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getPreference('presentationMode').then((enabled) => {
+      if (active) setPresentationMode(enabled === true);
+    });
+    const updatePresentationMode = (event) => setPresentationMode(event.detail === true);
+    window.addEventListener('presentationModeChanged', updatePresentationMode);
+    return () => {
+      active = false;
+      window.removeEventListener('presentationModeChanged', updatePresentationMode);
+    };
+  }, []);
 
   async function selectLanguage(event) {
     const language = event.target.value;
@@ -73,6 +87,7 @@ function App() {
                 <option value="ta">த</option>
               </select>
             </label>
+            {presentationMode && <span className="offline-pill demo-pill">{t('presentation_data')}</span>}
             <span className="offline-pill">{isOnline ? t('online') : t('offline')}</span>
           </div>
         </div>

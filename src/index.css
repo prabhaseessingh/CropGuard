@@ -151,6 +151,11 @@ button, input, select {
   border-radius: 999px;
 }
 
+.demo-pill {
+  color: var(--vine-deep);
+  background: var(--leaf-soft);
+}
+
 /* Page content */
 .page {
   flex: 1;

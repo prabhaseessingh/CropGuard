@@ -41,6 +41,9 @@ the app is ready for Japan.
 - **Offline data:** IndexedDB stores preferences, sensor readings, risk scores,
   and scan records. Backend authentication, API requests, and synchronization
   require connectivity.
+- **Presentation mode:** The switch in Settings adds removable simulated risk,
+  scan-result, residue-calculator, and nutrient-ledger examples so those
+  workflows can be demonstrated without replacing saved farm records.
 - **Backend:** Django and Django REST Framework provide authentication, farm
   and sensor records, prediction APIs, and residue-recovery features.
 - **Risk and recovery logic:** Python modules include preliminary rice risk

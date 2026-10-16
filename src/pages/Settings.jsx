@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { setPreference, getPreference, getPendingPredictions, savePresentationScenarios, saveRiskScores, addSensorData, clearPresentationData } from '../db/indexedDB'
+import { setPreference, getPreference, getPendingPredictions, savePresentationScenarios, addSensorData, clearPresentationData, savePresentationRecoveryData, savePrediction } from '../db/indexedDB'
 import { SUPPORTED_LANGUAGES } from '../i18n'
 import Icon from '../components/Icon'
 import { setVoiceGuidanceEnabled, voiceSupported } from '../services/voiceGuidance'
+import { createPresentationRecoveryData, PRESENTATION_SCENARIOS } from '../services/presentationData'
 
 function Settings() {
   const { t, i18n } = useTranslation();
@@ -11,13 +12,6 @@ function Settings() {
   const [pendingCount, setPendingCount] = useState(0);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [presentationMode, setPresentationMode] = useState(false);
-
-  const presentationScenarios = [
-    { id: 'cool-wet', temperature: 19, humidity: 92, soilMoisture: 84, topDisease: 'late_blight', topScore: 86, band: 'critical' },
-    { id: 'warm-humid', temperature: 27, humidity: 88, soilMoisture: 76, topDisease: 'early_blight', topScore: 78, band: 'high' },
-    { id: 'moderate-rain', temperature: 23, humidity: 86, soilMoisture: 68, topDisease: 'septoria_leaf_spot', topScore: 72, band: 'high' },
-    { id: 'hot-dry', temperature: 31, humidity: 48, soilMoisture: 32, topDisease: 'early_blight', topScore: 42, band: 'moderate' },
-  ];
 
   useEffect(() => {
     getPreference('userLang').then((saved) => { if (saved) setLanguage(saved); });
@@ -41,7 +35,8 @@ function Settings() {
   }
 
   async function activatePresentationData() {
-    const scenarios = presentationScenarios.map((scenario) => ({
+    await clearPresentationData();
+    const scenarios = PRESENTATION_SCENARIOS.map((scenario) => ({
       ...scenario,
       createdAt: new Date().toISOString(),
     }));
@@ -52,14 +47,19 @@ function Settings() {
       soil_moisture: scenario.soilMoisture,
       source: 'presentation',
     })));
-    await saveRiskScores([
-      { disease: 'late_blight', score: 86, band: 'critical', explanation: 'Cool temperature and high humidity are favorable for late blight.' },
-      { disease: 'early_blight', score: 78, band: 'high', explanation: 'Warm, humid conditions can increase early blight risk.' },
-      { disease: 'septoria_leaf_spot', score: 72, band: 'high', explanation: 'Repeated wet conditions can increase Septoria risk.' },
-      { disease: 'bacterial_spot', score: 44, band: 'moderate', explanation: 'Warm, wet splash events can increase bacterial spot risk.' },
-    ]);
+    const farmId = await getPreference('farmId') || 'default';
+    await savePresentationRecoveryData(createPresentationRecoveryData(farmId));
+    await savePrediction({
+      clientId: 'presentation-result-sample',
+      createdAt: new Date().toISOString(),
+      syncStatus: 'synced',
+      source: 'presentation',
+      diseaseLabel: 'rice_blast',
+      confidence: 89,
+    });
     await setPreference('presentationMode', true);
     setPresentationMode(true);
+    window.dispatchEvent(new CustomEvent('presentationModeChanged', { detail: true }));
     window.dispatchEvent(new CustomEvent('sensorDataUpdated'));
   }
 
@@ -68,6 +68,7 @@ function Settings() {
       await clearPresentationData();
       await setPreference('presentationMode', false);
       setPresentationMode(false);
+      window.dispatchEvent(new CustomEvent('presentationModeChanged', { detail: false }));
       window.dispatchEvent(new CustomEvent('sensorDataUpdated'));
       return;
     }
@@ -116,6 +117,7 @@ function Settings() {
       <div className="card">
         <div className="card-label">{t('about')}</div>
         <p style={{ color: 'var(--ink-muted)', fontSize: '0.9rem' }}>{t('about_body')}</p>
+        <p className="settings-note" style={{ marginTop: '0.7rem' }}>{t('presentation_data_help')}</p>
         <button
           className={`presentation-toggle ${presentationMode ? 'is-on' : ''}`}
           type="button"

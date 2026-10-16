@@ -208,12 +208,40 @@ export async function getPresentationScenarios() {
  
 export async function clearPresentationData() {
   const db = await initDB();
-  const tx = db.transaction(['presentationScenarios', 'riskScores'], 'readwrite');
+  const tx = db.transaction(
+    ['presentationScenarios', 'sensorData', 'predictions', 'residueLogs', 'nutrientLedger'],
+    'readwrite',
+  );
+  const sensorStore = tx.objectStore('sensorData');
+  const predictionStore = tx.objectStore('predictions');
+  const residueStore = tx.objectStore('residueLogs');
+  const ledgerStore = tx.objectStore('nutrientLedger');
+  const [sensorRows, predictionRows, residueRows, ledgerRows] = await Promise.all([
+    sensorStore.getAll(),
+    predictionStore.getAll(),
+    residueStore.getAll(),
+    ledgerStore.getAll(),
+  ]);
   await tx.objectStore('presentationScenarios').clear();
-  await tx.objectStore('riskScores').clear();
+  await Promise.all([
+    ...sensorRows.filter((row) => row.source === 'presentation').map((row) => sensorStore.delete(row.id)),
+    ...predictionRows.filter((row) => row.source === 'presentation').map((row) => predictionStore.delete(row.clientId)),
+    ...residueRows.filter((row) => row.source === 'presentation').map((row) => residueStore.delete(row.clientId)),
+    ...ledgerRows.filter((row) => row.source === 'presentation').map((row) => ledgerStore.delete(row.clientId)),
+  ]);
   await tx.done;
 }
- 
+
+export async function savePresentationRecoveryData({ residueLogs, ledgerEntries }) {
+  const db = await initDB();
+  const tx = db.transaction(['residueLogs', 'nutrientLedger'], 'readwrite');
+  await Promise.all([
+    ...residueLogs.map((row) => tx.objectStore('residueLogs').put({ ...row, source: 'presentation' })),
+    ...ledgerEntries.map((row) => tx.objectStore('nutrientLedger').put({ ...row, source: 'presentation' })),
+  ]);
+  await tx.done;
+}
+
 // ---------- Circularity data layer (farm profiles, inputs, residue, metrics) ----------
  
 function newId(prefix) {

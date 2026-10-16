@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { getCachedRiskScores, getPreference } from '../db/indexedDB'
 import { speak } from '../services/voiceGuidance'
 import Icon from '../components/Icon'
+import { PRESENTATION_RISK_SCORES } from '../services/presentationData'
 
 const BAND_ORDER = { low: 0, moderate: 1, high: 2, critical: 3 };
 
@@ -17,6 +18,17 @@ function Home() {
     let cancelled = false;
 
     async function load() {
+      const presentationMode = await getPreference('presentationMode');
+      if (cancelled) return;
+      if (presentationMode) {
+        const demoRisk = PRESENTATION_RISK_SCORES.reduce((worst, current) =>
+          (BAND_ORDER[current.band] ?? 0) > (BAND_ORDER[worst.band] ?? 0) ? current : worst
+        );
+        setHasRiskData(true);
+        setTopRisk(demoRisk);
+        return;
+      }
+
       const riskScores = await getCachedRiskScores();
       if (cancelled) return;
 
@@ -26,6 +38,9 @@ function Home() {
           (BAND_ORDER[b.band] ?? 0) > (BAND_ORDER[a.band] ?? 0) ? b : a
         );
         setTopRisk(worst);
+      } else {
+        setHasRiskData(false);
+        setTopRisk(null);
       }
     }
 
@@ -33,7 +48,12 @@ function Home() {
     getPreference('voiceGuidance').then((enabled) => setVoiceEnabled(enabled === true));
     // Sensor readings can update risk in the background -- refresh when they do.
     window.addEventListener('sensorDataUpdated', load);
-    return () => { cancelled = true; window.removeEventListener('sensorDataUpdated', load); };
+    window.addEventListener('presentationModeChanged', load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('sensorDataUpdated', load);
+      window.removeEventListener('presentationModeChanged', load);
+    };
   }, []);
 
   const bandClass = topRisk ? `level-${topRisk.band}` : 'level-low';

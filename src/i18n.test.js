@@ -25,6 +25,60 @@ test('all configured locales provide every English translation', () => {
   }
 });
 
+test('demo recovery and treatment labels are translated for every locale', () => {
+  const translatedKeys = [
+    'crop_rice',
+    'crop_tomato',
+    'crop_wheat',
+    'crop_maize',
+    'crop_cotton',
+    'crop_sugarcane',
+    'crop_residue_rice',
+    'crop_residue_tomato',
+    'crop_residue_wheat',
+    'crop_residue_maize',
+    'crop_residue_cotton',
+    'crop_residue_sugarcane',
+    'unit_tonnes_dry',
+    'residue_batch_stream_date',
+    'residue_batch_value',
+    'delete_residue_entry',
+    'fresh_tonnes_note',
+    'field_baling_note',
+    'dry_matter_base',
+    'net_co2e_total',
+    'finished_compost_yield',
+    'tonnes_unit',
+    'at_moisture',
+    'financial_savings_inr',
+    'subsidized_retail_value',
+    'season_one_nutrients',
+    'nutrient_n',
+    'nutrient_p2o5',
+    'nutrient_k2o',
+    'nutrient_total',
+    'fertilizer_substitution_equivalent',
+    'fertilizer_bags_urea',
+    'fertilizer_bags_dap',
+    'fertilizer_bags_mop',
+    'risk_band_label',
+    'risk_missing_inputs',
+    'risk_explanation_rice_blast',
+    'presentation_blast_high_urgency',
+    'presentation_blast_high_action',
+    'presentation_blast_low_input',
+  ];
+  const english = resources.en.translation;
+
+  for (const { code } of SUPPORTED_LANGUAGES.filter(({ code }) => code !== 'en')) {
+    const translation = resources[code].translation;
+    for (const key of translatedKeys) {
+      assert.ok(translation[key], `${code} is missing ${key}`);
+      assert.notEqual(translation[key], english[key], `${code} has untranslated ${key}`);
+    }
+  }
+});
+
 test('application and page translation calls resolve in every supported locale', () => {
   const pageDirectory = path.join(sourceRoot, 'pages');
   const sourceFiles = [
