@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
@@ -98,9 +98,9 @@ function RiskScore() {
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
 
-  async function recalculateFromSensorHistory() {
+  const recalculateFromSensorHistory = useCallback(async () => {
     try {
-      const [savedRows, savedLocation] = await Promise.all([
+      const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
         getSensorDataHistory(),
         getPreference('riskWeatherLocation'),
         getPreference('riskStandingWater'),
@@ -138,13 +138,13 @@ function RiskScore() {
       setRiskScores([]);
       setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
     async function initialize() {
-      const [presentationMode, savedLocation] = await Promise.all([
+      const [, savedLocation] = await Promise.all([
         getPreference('presentationMode'),
         getPreference('riskWeatherLocation'),
       ]);
@@ -416,7 +416,7 @@ function RiskScore() {
         </div>
       ))}
 
-      {presentationMode === false && <div className="card" style={{ marginTop: '1rem' }}>
+      <div className="card" style={{ marginTop: '1rem' }}>
         <div className="card-label">{t('connect_sensor')}</div>
         <button className="btn btn-secondary" style={{ width: '100%', marginTop: '0.5rem' }} onClick={connectToNode}>
           <Icon name="sensor" size={19} /> {sensorConnected ? 'Stop sensor stream' : t('connect_sensor')}
