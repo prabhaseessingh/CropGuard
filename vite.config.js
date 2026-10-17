@@ -11,8 +11,8 @@ export default defineConfig({
         enabled: true
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,onnx}'],
-        maximumFileSizeToCacheInBytes: 20000000 // 20MB to allow 16MB onnx file
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,onnx,wasm}'],
+        maximumFileSizeToCacheInBytes: 30000000 // Include the ONNX Runtime WASM binary for offline inference.
       },
       manifest: {
         name: 'Crop Disease Predictor',
