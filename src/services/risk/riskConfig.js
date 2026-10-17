@@ -19,8 +19,8 @@ export const CONFIG = Object.freeze({
   //    Indian/Bangladeshi agromet stations read RH at ~07:00-08:30 and ~14:30-15:30, hence these.
   rhWindows: { morning: [6, 9], evening: [14, 17] },
 
-  // A3 Leaf wetness is NOT measured. An hour counts as "wet" if RH >= threshold OR rain >= rainMmPerHour.
-  //    leafWetnessHours = average wet hours per day over the window.
+  // A3 Open-Meteo leaf wetness is estimated: an hour is wet if RH >= threshold OR rain >= rainMmPerHour.
+  //    When calibrated plate samples exist, sensor-derived observed wet hours take priority over this proxy.
   leafWetness: { rhThresholdPct: 90, rainMmPerHour: 0.1 },
 
   // A4 Solar radiation = mean of hourly Open-Meteo shortwave_radiation (W/m2) over DAYLIGHT hours only
@@ -38,7 +38,7 @@ export const CONFIG = Object.freeze({
   rainfallWindow: 'whole scoring window',
 
   // A7 Weather cache: use if younger than maxAgeHours; show a "stale" warning up to staleWarnHours; after that => manual.
-  cache: { key: 'cropguard:weather:v1', maxAgeHours: 24, staleWarnHours: 72 },
+  cache: { key: 'cropguard:weather:v1', maxAgeHours: 24, staleWarnHours: 72, refreshIntervalMinutes: 72 },
 
   // A11 Open-Meteo request. timezone=auto makes hourly times LOCAL, which the morning/evening windows (A2) need.
   openMeteo: { baseUrl: 'https://api.open-meteo.com/v1/forecast', timeoutMs: 8000 },
@@ -57,8 +57,7 @@ export const CONFIG = Object.freeze({
   //       Check `DHT dht(PIN, DHT11 or DHT22)` in the firmware before changing the ceiling.
   //     weight = share of the sensor in a sensor/API blend; measured leaf wetness is weighted at 0.7.
   //     wetProbe is the leaf-wetness plate calibration only. Verify its polarity and threshold with dry/wet readings.
-  //     minHoursCoveredPerDay: a day with fewer distinct hours of readings is SKIPPED (gaps under-count wet hours, and
-  //       scaling partial days is biased because wetness is concentrated at night/morning). The 72 h lookback normally has 2 full days.
+  //     minHoursCoveredPerDay is a reference for diagnostics; sparse observations are retained but warned as likely undercounts.
   sensor: {
     fields: {
       rtc: 'rtc', temperature: 'temperature', humidity: 'humidity', leafWet: 'leaf_wet_raw', rainDetect: 'rain_raw',
@@ -70,13 +69,10 @@ export const CONFIG = Object.freeze({
     soilTempRange: [-20, 80],
     rhTrustCeilingPct: 80, lookbackHours: 72, freshWithinHours: 6,
     weight: { default: 0.5, leafWetnessHours: 0.7 },
+    preferSensorFields: ['tempMinC', 'tempMaxC', 'rhMorningPct', 'rhEveningPct', 'leafWetnessHours'],
     wetProbe: { wetWhen: 'below', threshold: 2000 },
     minHoursCoveredPerDay: 20,
   },
-
-  // A8 Nitrogen (kg N/ha applied this season): v1 cut-offs 80 / 120 kept.
-  //    IRRI-based guidance suggests 80-100 kg N/ha as a reasonable amount for BLB, so >120 = "excess".
-  nitrogenKgHa: { moderate: 80, excess: 120 },
 
   // A9 Missing data. A rule whose input is null is NOT given a default value. Instead it contributes missingFill x its max
   //    points (0.4 = "unknown, slightly below the middle"). Testing showed that rescaling over known factors alone let two

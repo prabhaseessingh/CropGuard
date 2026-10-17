@@ -59,7 +59,7 @@ function wetHoursForDay(rs, key) {
     h.n += 1; h.wet += isWet(r[key]) ? 1 : 0;
     hrs.set(r.t.getHours(), h);
   }
-  if (hrs.size < CONFIG.sensor.minHoursCoveredPerDay) return null;
+  if (hrs.size === 0) return null;
   return [...hrs.values()].filter((h) => h.wet / h.n >= 0.5).length; // hour is wet if >= half its readings are wet
 }
 
@@ -131,21 +131,62 @@ export function sensorFeatures(rows, now = Date.now()) {
   const newest = recent.reduce((m, r) => Math.max(m, r.t.getTime()), 0);
   if (!recent.length || now - newest > freshWithinHours * 3.6e6) {
     notes.push('sensor data missing or older than freshWithinHours');
-    return { usable: false, features: {}, extras: {}, notes };
+    return {
+      usable: false,
+      features: {},
+      extras: {},
+      notes,
+      diagnostics: {
+        totalRows: (rows ?? []).length,
+        recentRows: recent.length,
+        temperatureRows: 0,
+        humidityRows: 0,
+        leafWetnessRows: 0,
+        leafWetnessObservedHours: 0,
+        rtcTrustedRows: 0,
+        rtcFallbackRows: 0,
+      },
+    };
   }
 
   const days = new Map();
   for (const r of recent) (days.get(dayKey(r.t)) ?? days.set(dayKey(r.t), []).get(dayKey(r.t))).push(r);
 
-  const mins = [], maxs = [], rhM = [], rhE = [], leafW = [];
+  const mins = [], maxs = [], rhM = [], rhE = [], dailyRh = [], leafW = [];
+  let daysWithSingleTemperatureSample = 0;
+  let daysWithWetnessSamples = 0;
+  let wetnessHoursObserved = 0;
   for (const rs of days.values()) {
     const temps = rs.map((r) => r.temp).filter(ok);
-    if (temps.length >= 2) { mins.push(Math.min(...temps)); maxs.push(Math.max(...temps)); }
+    if (temps.length > 0) { mins.push(Math.min(...temps)); maxs.push(Math.max(...temps)); }
+    if (temps.length === 1) daysWithSingleTemperatureSample += 1;
     const win = (w) => mean(rs.filter((r) => ok(r.rh) && r.t.getHours() >= w[0] && r.t.getHours() < w[1]).map((r) => r.rh));
     const m = win(rhWindows.morning), e = win(rhWindows.evening);
     if (m !== null) rhM.push(m);
     if (e !== null) rhE.push(e);
-    const lw = wetHoursForDay(rs, 'leaf'); if (lw !== null) leafW.push(lw);
+    const dayRh = mean(rs.map((r) => r.rh).filter(ok));
+    if (dayRh !== null) dailyRh.push(dayRh);
+    const wetnessSampleHours = new Set(rs.filter((r) => ok(r.leaf)).map((r) => r.t.getHours())).size;
+    if (wetnessSampleHours > 0) {
+      daysWithWetnessSamples += 1;
+      wetnessHoursObserved += wetnessSampleHours;
+    }
+    const lw = wetHoursForDay(rs, 'leaf');
+    if (lw !== null) leafW.push(lw);
+  }
+
+  const latestRh = recent.filter((r) => ok(r.rh)).sort((a, b) => b.t - a.t)[0]?.rh ?? null;
+  const rhFallback = latestRh === null ? dailyRh : [latestRh];
+  if (rhM.length === 0 && rhFallback.length) rhM.push(mean(rhFallback));
+  if (rhE.length === 0 && rhFallback.length) rhE.push(mean(rhFallback));
+  if ((rhM.length === 1 || rhE.length === 1) && (dailyRh.length || latestRh !== null)) {
+    notes.push('Sensor RH fallback used outside its configured morning/evening window; treat those RH features as a current-reading proxy.');
+  }
+  if (daysWithSingleTemperatureSample > 0) {
+    notes.push(`Daily sensor min/max temperature includes ${daysWithSingleTemperatureSample} day(s) with one reading; those day's min and max are only that sample, not measured daily extrema.`);
+  }
+  if (daysWithWetnessSamples > 0 && wetnessHoursObserved < daysWithWetnessSamples * CONFIG.sensor.minHoursCoveredPerDay) {
+    notes.push(`Leaf-wetness samples cover ${wetnessHoursObserved} distinct hour(s) across ${daysWithWetnessSamples} day(s); measured wet hours may undercount the true daily duration.`);
   }
 
   const features = {
@@ -169,7 +210,22 @@ export function sensorFeatures(rows, now = Date.now()) {
     waterFlowLitresPerMinute: flowLpm,
   };
 
-  return { usable: Object.values(features).some((v) => v !== null), features, extras, notes };
+  return {
+    usable: Object.values(features).some((v) => v !== null),
+    features,
+    extras,
+    notes,
+    diagnostics: {
+      totalRows: (rows ?? []).length,
+      recentRows: recent.length,
+      temperatureRows: recent.filter((r) => r.temp !== null).length,
+      humidityRows: recent.filter((r) => r.rh !== null).length,
+      leafWetnessRows: recent.filter((r) => r.leaf !== null).length,
+      leafWetnessObservedHours: wetnessHoursObserved,
+      rtcTrustedRows: recent.filter((r) => r.rtcOk).length,
+      rtcFallbackRows: rtcBad,
+    },
+  };
 }
 
 /**
