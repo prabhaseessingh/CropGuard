@@ -98,6 +98,9 @@ function RiskScore() {
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
 
+  const bleSessionRef = useRef(null);
+  const lastSensorSampleAtRef = useRef(0);
+
   const recalculateFromSensorHistory = useCallback(async () => {
     try {
       const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
