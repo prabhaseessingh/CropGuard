@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, NavLink } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, NavLink, useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { addSensorData, getPreference, setPreference } from './db/indexedDB'
 import Home from './pages/Home'
@@ -9,16 +9,66 @@ import Settings from './pages/Settings'
 import Prevention from './pages/Prevention'
 import Login from './pages/Login'
 import Recover from './pages/Recover'
+import Onboarding from './pages/Onboarding'
 import { useTranslation } from 'react-i18next'
 import Icon from './components/Icon'
 
+// Wrapper to conditionally show nav + topbar based on route
+function AppLayout({ children, isOnline, presentationMode, selectLanguage }) {
+  const { t, i18n } = useTranslation();
+  const location = useLocation();
+  const hideChromeRoutes = ['/login', '/onboarding'];
+  const hideChrome = hideChromeRoutes.includes(location.pathname);
+
+  if (hideChrome) return <>{children}</>;
+
+  return (
+    <div className="app-shell">
+      {/* Top bar */}
+      <header className="topbar">
+        <div className="topbar-title-wrap">
+          {location.pathname !== '/' ? (
+            <NavLink to="/" className="topbar-back-btn" aria-label={t('back_to_cycle', { defaultValue: 'Back to Farm Cycle' })}>
+              <span className="back-arrow">←</span>
+              <span className="back-text">{t('farm_cycle', { defaultValue: 'Farm Cycle' })}</span>
+            </NavLink>
+          ) : (
+            <div className="topbar-title">
+              <Icon name="brand" size={22} />
+              {t('brand_name')}
+            </div>
+          )}
+        </div>
+        <div className="topbar-actions">
+          <label className="language-control">
+            <span className="sr-only">{t('language')}</span>
+            <select value={i18n.language} onChange={selectLanguage} aria-label={t('language')}>
+              <option value="en">EN</option>
+              <option value="hi">हि</option>
+              <option value="pa">ਪੰ</option>
+              <option value="bn">বা</option>
+              <option value="ta">த</option>
+            </select>
+          </label>
+          {presentationMode && <span className="offline-pill demo-pill">{t('presentation_data')}</span>}
+          <span className="offline-pill">{isOnline ? t('online') : t('offline')}</span>
+          <NavLink to="/settings" className="topbar-settings-btn" aria-label={t('settings')} title={t('settings')}>
+            <Icon name="settings" size={18} />
+          </NavLink>
+        </div>
+      </header>
+
+      {children}
+    </div>
+  );
+}
+
 function App() {
   const { t, i18n } = useTranslation();
-  // An offline-first app that never tells the farmer whether it's actually
-  // online is hiding the one piece of state that most affects what they
-  // should expect from it -- this was entirely missing before.
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [presentationMode, setPresentationMode] = useState(false);
+  const [onboardingDone, setOnboardingDone] = useState(false);
+  const [userLoggedIn, setUserLoggedIn] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -71,64 +121,36 @@ function App() {
     return () => { delete window.receiveSensorData; };
   }, []);
 
+  // Still loading preference from IndexedDB
   return (
     <BrowserRouter>
-      <div className="app-shell">
-        <div className="topbar">
-          <div className="topbar-title"><Icon name="brand" size={25} /> {t('brand_name')}</div>
-          <div className="topbar-actions">
-            <label className="language-control">
-              <span className="sr-only">{t('language')}</span>
-              <select value={i18n.language} onChange={selectLanguage} aria-label={t('language')}>
-                <option value="en">EN</option>
-                <option value="hi">हि</option>
-                <option value="pa">ਪੰ</option>
-                <option value="bn">বা</option>
-                <option value="ta">த</option>
-              </select>
-            </label>
-            {presentationMode && <span className="offline-pill demo-pill">{t('presentation_data')}</span>}
-            <span className="offline-pill">{isOnline ? t('online') : t('offline')}</span>
-          </div>
-        </div>
-
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route path="/" element={<Home />} />
-          <Route path="/camera" element={<Camera />} />
-          <Route path="/risk-score" element={<RiskScore />} />
-          <Route path="/result" element={<Result />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/prevention" element={<Prevention />} />
-          <Route path="/recover" element={<Recover />} />
-        </Routes>
-
-        <nav className="bottom-nav">
-          <NavLink to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="home" className="nav-icon" />{t('home')}
-          </NavLink>
-          <NavLink to="/camera" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="scan" className="nav-icon" />{t('scan')}
-          </NavLink>
-          <NavLink to="/risk-score" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="risk" className="nav-icon" />{t('risk')}
-          </NavLink>
-          <NavLink to="/prevention" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="leaf" className="nav-icon" />{t('prevention_nav')}
-          </NavLink>
-          <NavLink to="/recover" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="recover" className="nav-icon" />{t('recover_nav', { defaultValue: 'Recover' })}
-          </NavLink>
-          <NavLink to="/result" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="result" className="nav-icon" />{t('result')}
-          </NavLink>
-          <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <Icon name="settings" className="nav-icon" />{t('settings')}
-          </NavLink>
-        </nav>
-      </div>
+      {!onboardingDone ? (
+        <Onboarding onComplete={() => setOnboardingDone(true)} />
+      ) : !userLoggedIn ? (
+        <Login
+          onLoginSuccess={() => setUserLoggedIn(true)}
+          onBackToOnboarding={() => setOnboardingDone(false)}
+        />
+      ) : (
+        <AppLayout isOnline={isOnline} presentationMode={presentationMode} selectLanguage={selectLanguage}>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/camera" element={<Camera />} />
+            <Route path="/risk-score" element={<RiskScore />} />
+            <Route path="/result" element={<Result />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/prevention" element={<Prevention />} />
+            <Route path="/optimize" element={<Result mode="optimize" />} />
+            <Route path="/recover" element={<Recover />} />
+            <Route path="/reuse" element={<Recover />} />
+            <Route path="/measure" element={<Recover />} />
+            <Route path="/onboarding" element={<Onboarding onComplete={() => setOnboardingDone(true)} />} />
+            <Route path="/login" element={<Login onLoginSuccess={() => setUserLoggedIn(true)} />} />
+          </Routes>
+        </AppLayout>
+      )}
     </BrowserRouter>
-  )
+  );
 }
 
 export default App

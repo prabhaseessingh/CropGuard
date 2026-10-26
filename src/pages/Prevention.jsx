@@ -28,6 +28,19 @@ function Prevention() {
 
   return (
     <div className="page page-enter prevention-page">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
+        <div className="step-tracker-pill">
+          <Icon name="shield" size={14} /> PREVENT: Field Hygiene & Habits
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/result')}
+          style={{ background: 'none', border: 'none', fontSize: '0.8rem', fontWeight: 700, color: 'var(--green-deep)', cursor: 'pointer' }}
+        >
+          ← Diagnosis Result
+        </button>
+      </div>
+
       <div className="prevention-hero">
         <div className="prevention-kicker"><Icon name="leaf" size={17} /> {t('prevention_kicker')}</div>
         <h1>{t('prevention_title')}</h1>
@@ -126,7 +139,26 @@ function Prevention() {
 
       <div className="prevention-footer">
         <p>{t('prevention_footer')}</p>
-        <button className="btn btn-primary" type="button" onClick={() => navigate('/camera')}><Icon name="scan" size={18} /> {t('prevention_scan_cta')}</button>
+      </div>
+
+      {/* Sequential Next Step Banner: PREVENT -> OPTIMIZE */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1e3a47 0%, #2f5666 100%)' }}>
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_optimize_title', { defaultValue: 'Low-Input Optimization (OPTIMIZE)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_optimize_desc', { defaultValue: 'Apply biological fungicides (Pseudomonas fluorescens) and balanced nitrogen to nurture crops with low chemical inputs.' })}
+        </div>
+        <button
+          type="button"
+          className="next-step-btn"
+          onClick={() => navigate('/optimize')}
+        >
+          <Icon name="sprout" size={19} /> {t('proceed_to_step_4', { defaultValue: 'Proceed to Bio-Remedies (OPTIMIZE) →' })}
+        </button>
       </div>
     </div>
   );

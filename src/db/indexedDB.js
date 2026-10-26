@@ -323,7 +323,40 @@ export async function getAllResidueLogs() {
 }
 export async function deleteResidueLog(clientId) {
   const db = await initDB();
-  return db.delete('residueLogs', clientId);
+  const tx = db.transaction(['residueLogs', 'nutrientLedger'], 'readwrite');
+  await tx.objectStore('residueLogs').delete(clientId);
+  const ledgerStore = tx.objectStore('nutrientLedger');
+  const allCredits = await ledgerStore.getAll();
+  for (const entry of allCredits) {
+    if (entry.sourceLogId === clientId || entry.clientId === clientId) {
+      await ledgerStore.delete(entry.clientId);
+    }
+  }
+  await tx.done;
+}
+
+export async function deleteNutrientLedgerEntry(clientId) {
+  const db = await initDB();
+  return db.delete('nutrientLedger', clientId);
+}
+
+export async function clearNutrientLedgerByFarm(farmId) {
+  const db = await initDB();
+  const tx = db.transaction(['residueLogs', 'nutrientLedger'], 'readwrite');
+  const logStore = tx.objectStore('residueLogs');
+  const ledgerStore = tx.objectStore('nutrientLedger');
+  const [logs, ledger] = await Promise.all([logStore.getAll(), ledgerStore.getAll()]);
+  for (const log of logs) {
+    if (!farmId || log.farmId === farmId) {
+      await logStore.delete(log.clientId);
+    }
+  }
+  for (const entry of ledger) {
+    if (!farmId || entry.farmId === farmId) {
+      await ledgerStore.delete(entry.clientId);
+    }
+  }
+  await tx.done;
 }
 
 export async function getNutrientLedgerByFarm(farmId) {

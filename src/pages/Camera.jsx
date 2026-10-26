@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { getRecentPredictions, savePrediction, getOrCreateActiveFarm } from '../db/indexedDB'
 import { predictDiseaseOffline } from '../services/offlineInference'
@@ -267,6 +267,15 @@ function Camera() {
 
   return (
     <div className="page page-enter detect-page">
+      <div className="stage-header-bar">
+        <div className="step-tracker-pill step-tracker-predict">
+          <Icon name="camera" size={14} /> PREDICT: Visual AI Diagnosis
+        </div>
+        <Link to="/risk-score" className="stage-nav-link">
+          ← Telemetry & Risk (DETECT)
+        </Link>
+      </div>
+
       <div className="detect-heading">
         <span className="detect-eyebrow"><Icon name="leaf" size={16} /> {t('rice_health', { defaultValue: 'Rice health' })}</span>
         <h1>{t('scan_title')}</h1>
@@ -373,24 +382,22 @@ function Camera() {
         </section>
       )}
 
-      <div className="detect-note">
-        <Icon name="info" size={17} />
-        <span>{t('local_image_note', { defaultValue: 'Photos are resized on this device before analysis. Your images are not uploaded for detection.' })}</span>
-      </div>
-
-      <div className="model-readiness-warning" role="note">
-        <Icon name="alert" size={18} />
-        <span>{t('rice_model_warning', { defaultValue: 'Rice detection is not ready yet: the connected model still recognizes tomato diseases. Replace it with a rice model before relying on results.' })}</span>
-      </div>
-
+      {/* Primary Action Button (Prominent right below photo workspace) */}
       <button
         className="btn btn-primary detect-submit"
         type="button"
         onClick={() => finalizeShots(shots)}
         disabled={!shots.length || submitting || Boolean(stream)}
+        style={{ marginTop: '0.8rem' }}
       >
-        <Icon name="scan" size={19} /> {submitting ? t('analysis_reading_features') : t('detect_action', { defaultValue: 'Detect' })}
+        <Icon name="scan" size={19} /> {submitting ? t('analysis_reading_features') : t('detect_action', { defaultValue: 'Detect Disease' })}
       </button>
+
+      {!submitting && shots.length > 0 && (
+        <button className="btn btn-secondary detect-reset" type="button" onClick={reset} style={{ marginTop: '0.5rem' }}>
+          {t('scan_again')}
+        </button>
+      )}
 
       {submitting && (
         <div className="card detect-progress" role="status" aria-live="polite">
@@ -414,11 +421,16 @@ function Camera() {
         </div>
       )}
 
-      {!submitting && shots.length > 0 && (
-        <button className="btn btn-secondary detect-reset" type="button" onClick={reset}>
-          {t('scan_again')}
-        </button>
-      )}
+      {/* Helpful Farmer Guidance & Technical Notes */}
+      <div className="detect-note" style={{ marginTop: '1rem' }}>
+        <Icon name="info" size={17} />
+        <span>{t('local_image_note', { defaultValue: 'Photos are resized on this device before analysis. Your images are not uploaded for detection.' })}</span>
+      </div>
+
+      <div className="model-readiness-warning" role="note">
+        <Icon name="alert" size={18} />
+        <span>{t('rice_model_warning', { defaultValue: 'Rice detection is not ready yet: the connected model still recognizes tomato diseases. Replace it with a rice model before relying on results.' })}</span>
+      </div>
 
       <button
         className="scan-history-toggle detect-history-toggle"
@@ -451,6 +463,22 @@ function Camera() {
           ))}
         </div>
       )}
+
+      {/* Sequential Next Step Banner: PREDICT -> PREVENT */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1c3628 0%, #29523c 100%)', marginTop: '1.25rem' }}>
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_prevent_title', { defaultValue: 'Field Hygiene & Cultural Habits (PREVENT)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_prevent_desc', { defaultValue: 'View sanitation protocols, seed treatments, water aeration, and preventative habits to stop disease recurrence.' })}
+        </div>
+        <Link to="/prevention" className="next-step-btn">
+          <Icon name="shield" size={19} /> {t('proceed_to_step_3', { defaultValue: 'View Prevention Habits →' })}
+        </Link>
+      </div>
     </div>
   )
 }

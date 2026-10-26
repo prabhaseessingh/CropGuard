@@ -76,37 +76,7 @@ export function createPresentationRecoveryData(farmId) {
   };
 
   return {
-    residueLogs: [riceLog, wheatLog],
-    ledgerEntries: [
-      {
-        clientId: 'presentation-credit-rice',
-        farmId,
-        source: 'presentation',
-        date: riceLog.date,
-        type: 'credit',
-        sourceLogId: riceLog.clientId,
-        sourceCrop: riceLog.crop,
-        nutrientsKg,
-      },
-      {
-        clientId: 'presentation-plan-wheat',
-        farmId,
-        source: 'presentation',
-        date: new Date(now - 2 * 86400000).toISOString(),
-        type: 'application',
-        crop: 'wheat',
-        requiredNutrientsKg,
-        appliedNutrientsKg,
-        remainingInputsKg: Object.fromEntries(
-          Object.keys(requiredNutrientsKg).map((key) => [key, requiredNutrientsKg[key] - appliedNutrientsKg[key]]),
-        ),
-        allocations: [{
-          creditId: 'presentation-credit-rice',
-          sourceLogId: riceLog.clientId,
-          sourceCrop: riceLog.crop,
-          nutrientsKg: appliedNutrientsKg,
-        }],
-      },
-    ],
+    residueLogs: [],
+    ledgerEntries: [],
   };
 }

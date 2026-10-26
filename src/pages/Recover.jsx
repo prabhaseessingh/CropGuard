@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import Icon from '../components/Icon';
 import {
@@ -13,12 +14,33 @@ import {
   getPreference,
   getNutrientLedgerByFarm,
   applyNutrientCredits,
+  deleteNutrientLedgerEntry,
+  clearNutrientLedgerByFarm,
 } from '../db/indexedDB';
 import { api } from '../services/api';
 import { calculateFarmCircularityIndex, getAvailableNutrientCredits } from '../services/circularity';
 
 export default function Recover() {
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const stepParam = searchParams.get('step'); // 'recover' | 'reuse' | 'measure'
+
+  // Route-based active section ('recover', 'reuse', or 'measure')
+  const activeSection = useMemo(() => {
+    if (location.pathname === '/reuse' || stepParam === 'reuse') return 'reuse';
+    if (location.pathname === '/measure' || stepParam === 'measure') return 'measure';
+    return 'recover';
+  }, [location.pathname, stepParam]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [activeSection]);
+
+  const stepRecoverRef = useRef(null);
+  const stepReuseRef = useRef(null);
+  const stepMeasureRef = useRef(null);
   const locale = {
     en: 'en-IN',
     hi: 'hi-IN',
@@ -41,13 +63,22 @@ export default function Recover() {
     biochar: 'stream_biochar',
   }[stream] || stream, { defaultValue: stream });
 
-  // Input states
-  const [selectedCrop, setSelectedCrop] = useState('rice');
-  const [calcMode, setCalcMode] = useState('acreage'); // 'acreage' or 'direct'
-  const [areaUnit, setAreaUnit] = useState('acres'); // 'acres' or 'hectares'
-  const [acreage, setAcreage] = useState(2.0);
-  const [yieldPerArea, setYieldPerArea] = useState(1.8);
-  const [directProduction, setDirectProduction] = useState(5.0);
+  // Input states with sessionStorage persistence
+  const [selectedCrop, setSelectedCrop] = useState(() => sessionStorage.getItem('cg_crop') || 'rice');
+  const [calcMode, setCalcMode] = useState(() => sessionStorage.getItem('cg_calcMode') || 'acreage');
+  const [areaUnit, setAreaUnit] = useState(() => sessionStorage.getItem('cg_areaUnit') || 'acres');
+  const [acreage, setAcreage] = useState(() => Number(sessionStorage.getItem('cg_acreage')) || 2.0);
+  const [yieldPerArea, setYieldPerArea] = useState(() => Number(sessionStorage.getItem('cg_yield')) || 1.8);
+  const [directProduction, setDirectProduction] = useState(() => Number(sessionStorage.getItem('cg_direct')) || 5.0);
+
+  useEffect(() => {
+    sessionStorage.setItem('cg_crop', selectedCrop);
+    sessionStorage.setItem('cg_calcMode', calcMode);
+    sessionStorage.setItem('cg_areaUnit', areaUnit);
+    sessionStorage.setItem('cg_acreage', String(acreage));
+    sessionStorage.setItem('cg_yield', String(yieldPerArea));
+    sessionStorage.setItem('cg_direct', String(directProduction));
+  }, [selectedCrop, calcMode, areaUnit, acreage, yieldPerArea, directProduction]);
 
   // Advanced overrides
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -123,6 +154,16 @@ export default function Recover() {
     load();
     return () => { cancelled = true; };
   }, [farmId, t]);
+
+  useEffect(() => {
+    if (stepParam === 'recover' && stepRecoverRef.current) {
+      stepRecoverRef.current.scrollIntoView({ behavior: 'smooth' });
+    } else if (stepParam === 'reuse' && stepReuseRef.current) {
+      stepReuseRef.current.scrollIntoView({ behavior: 'smooth' });
+    } else if (stepParam === 'measure' && stepMeasureRef.current) {
+      stepMeasureRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [stepParam]);
 
   function handleSelectCrop(key) {
     setSelectedCrop(key);
@@ -272,6 +313,18 @@ export default function Recover() {
     await loadFarmData();
   }
 
+  async function handleDeleteLedgerEntry(clientId) {
+    await deleteNutrientLedgerEntry(clientId);
+    await loadFarmData();
+  }
+
+  async function handleClearAllLedger() {
+    if (window.confirm(t('confirm_clear_ledger', { defaultValue: 'Clear all recorded batches and nutrient credits?' }))) {
+      await clearNutrientLedgerByFarm(farmId);
+      await loadFarmData();
+    }
+  }
+
   async function handleApplyCredits() {
     setLedgerError('');
     setLastInputPlan(null);
@@ -289,24 +342,29 @@ export default function Recover() {
 
   return (
     <div className="page page-enter recover-page">
-      {/* Header */}
-      <div className="prevention-hero" style={{ background: 'linear-gradient(135deg, #1b3d1d 0%, #2c5e2e 100%)' }}>
-        <div className="prevention-kicker">
-          <Icon name="recover" size={17} /> {t('recover_kicker', { defaultValue: 'CIRCULAR RESOURCE RECOVERY' })}
-        </div>
-        <h1>{t('recover_title', { defaultValue: 'Crop Residue Calculator' })}</h1>
-        <p>
-          {t(
-            'recover_subtitle',
-            { defaultValue: 'Quantify agricultural waste tonnage and model recovery values across composting, mulching, and biochar.' }
-          )}
-        </p>
-      </div>
+      {/* 1. RECOVER VIEW */}
+      {activeSection === 'recover' && (
+        <>
+          {/* Header */}
+          <div className="prevention-hero">
+            <div className="prevention-kicker">
+              <Icon name="recover" size={17} /> {t('recover_kicker', { defaultValue: 'CIRCULAR RESOURCE RECOVERY' })}
+            </div>
+            <h1>{t('recover_title', { defaultValue: 'Crop Residue Calculator' })}</h1>
+            <p>
+              {t(
+                'recover_subtitle',
+                { defaultValue: 'Quantify agricultural waste tonnage and model recovery values across composting, mulching, and biochar.' }
+              )}
+            </p>
+          </div>
 
-      {/* Main Parameters Card */}
-      <div className="card" style={{ padding: '1.2rem' }}>
+
+
+          {/* Main Parameters Card - RECOVER */}
+          <div ref={stepRecoverRef} className="card" style={{ padding: '1.2rem' }}>
         <div className="card-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span>{t('crop_selection', { defaultValue: '1. SELECT CROP & PARAMETERS' })}</span>
+          <span>{t('crop_selection', { defaultValue: 'QUANTIFY RESIDUE TONNAGE (RECOVER)' })}</span>
           <button
             type="button"
             className="text-button"
@@ -582,8 +640,74 @@ export default function Recover() {
         </div>
       </div>
 
-      {/* Three Streams Navigation Tabs */}
-      <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.8rem' }}>
+      {/* Sequential Next Step Banner: RECOVER -> REUSE */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #451a03 0%, #78350f 100%)', margin: '1rem 0' }}>
+        <span className="next-step-badge" style={{ color: '#fed7aa' }}>
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_reuse_title', { defaultValue: 'Valorize & Sanitize Stubble (REUSE)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_reuse_desc', { defaultValue: 'Select a valorization stream below: aerobic composting (>55°C heat sanitizes fungal spores), mulching, or biochar pyrolysis.' })}
+        </div>
+        <button
+          type="button"
+          className="next-step-btn"
+          style={{ background: '#f97316', color: '#ffffff' }}
+          onClick={() => navigate('/reuse')}
+        >
+          <Icon name="recycle" size={19} /> {t('proceed_to_step_6', { defaultValue: 'Choose Valorization Stream →' })}
+        </button>
+      </div>
+    </>
+  )}
+
+  {/* 2. REUSE VIEW */}
+  {activeSection === 'reuse' && (
+    <>
+      {/* Back link to Recover */}
+      <button
+        type="button"
+        className="text-button"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.75rem', fontSize: '0.85rem' }}
+        onClick={() => navigate('/recover')}
+      >
+        ← {t('back_to_recover', { defaultValue: 'Residue Biomass (RECOVER)' })}
+      </button>
+
+      {/* Hero Banner for Reuse */}
+      <div className="prevention-hero" style={{ marginBottom: '1rem' }}>
+        <div className="prevention-kicker" style={{ color: '#ea580c' }}>
+          <Icon name="recycle" size={17} /> {t('reuse_kicker', { defaultValue: 'VALORIZATION & PATHOGEN SANITIZATION' })}
+        </div>
+        <h1 style={{ fontSize: '1.65rem' }}>{t('reuse_title', { defaultValue: 'Valorize & Sanitize Stubble' })}</h1>
+        <p style={{ fontSize: '0.9rem' }}>
+          {t('reuse_subtitle', { defaultValue: 'Convert crop residues into high-value organic inputs. Aerobic thermophilic composting (>55°C) kills overwintering fungal spores, returning balanced N-P-K.' })}
+        </p>
+      </div>
+
+      {/* Current Batch Biomass Pill */}
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          padding: '0.65rem 0.9rem',
+          background: 'var(--surface-alt)',
+          border: '1px solid var(--border)',
+          borderRadius: '10px',
+          marginBottom: '1rem',
+          fontSize: '0.84rem'
+        }}
+      >
+        <span>
+          <strong>{formatCropName(selectedCrop)}:</strong> {formatNumber(calculationResult.suitableResidueCleanTonnes)} {t('tonnes_unit')} {t('suitable_biomass', { defaultValue: 'clean biomass available' })}
+        </span>
+      </div>
+
+      {/* Three Streams Navigation Tabs - STEP 6: REUSE */}
+      <div ref={stepReuseRef} style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.8rem' }}>
         <button
           type="button"
           className={`btn ${activeStream === 'compost' ? 'btn-primary' : 'btn-secondary'}`}
@@ -940,7 +1064,43 @@ export default function Recover() {
         </div>
       )}
 
-      <section className="card circularity-dashboard" aria-labelledby="circularity-heading">
+      {/* Sequential Next Step Banner: REUSE -> MEASURE */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #2e1065 0%, #4c1d95 100%)', margin: '1rem 0' }}>
+        <span className="next-step-badge" style={{ color: '#ddd6fe' }}>
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_measure_title', { defaultValue: 'Measure Soil Credits & Circularity (MEASURE)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_measure_desc', { defaultValue: 'Review your Farm Circularity Index (FCI) score and apply recovered N-P-K nutrient credits to your next crop cycle.' })}
+        </div>
+        <button
+          type="button"
+          className="next-step-btn"
+          style={{ background: '#a855f7', color: '#ffffff' }}
+          onClick={() => navigate('/measure')}
+        >
+          <Icon name="gauge" size={19} /> {t('proceed_to_step_7', { defaultValue: 'View Nutrient Ledger & FCI →' })}
+        </button>
+      </div>
+    </>
+  )}
+
+  {/* 3. MEASURE VIEW */}
+  {activeSection === 'measure' && (
+    <>
+      {/* Back link to Reuse */}
+      <button
+        type="button"
+        className="text-button"
+        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.75rem', fontSize: '0.85rem' }}
+        onClick={() => navigate('/reuse')}
+      >
+        ← {t('back_to_reuse', { defaultValue: 'Valorization Streams (REUSE)' })}
+      </button>
+
+      <section ref={stepMeasureRef} className="card circularity-dashboard" aria-labelledby="circularity-heading">
         <div className="circularity-heading">
           <div>
             <span className="eyebrow">{t('fci_kicker', { defaultValue: 'FARM CIRCULARITY INDEX' })}</span>
@@ -1061,44 +1221,92 @@ export default function Recover() {
 
         <div className="nutrient-ledger-history">
           <div className="circularity-subheading">
-            <h3>{t('nutrient_ledger_history', { defaultValue: 'Credit and input history' })}</h3>
-            <span>{ledgerEntries.length}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <h3>{t('nutrient_ledger_history', { defaultValue: 'Credit and input history' })}</h3>
+              <span className="ledger-count-pill">{ledgerEntries.length}</span>
+            </div>
+            {ledgerEntries.length > 0 && (
+              <button
+                type="button"
+                className="ledger-clear-all-btn"
+                onClick={handleClearAllLedger}
+              >
+                <Icon name="trash" size={13} /> {t('clear_all_ledger', { defaultValue: 'Clear history' })}
+              </button>
+            )}
           </div>
           {ledgerEntries.length === 0 ? (
             <p className="ledger-empty">{t('nutrient_ledger_empty', { defaultValue: 'Record a recovered residue batch to add its plant-available nutrient credits here.' })}</p>
           ) : (
             <div className="ledger-entry-list">
-              {ledgerEntries.slice(0, 8).map((entry) => {
+              {ledgerEntries.slice(0, 10).map((entry) => {
                 const entryDate = formatDate(entry.date);
-                if (entry.type === 'credit') {
-                  const remaining = availableCredits.byCredit.get(entry.clientId) || { n: 0, p2o5: 0, k2o: 0 };
-                  return (
-                    <div className="ledger-entry" key={entry.clientId}>
-                      <span className="ledger-entry-icon"><Icon name="plus" size={17} /></span>
-                      <div className="ledger-entry-main">
-                        <strong>{entry.sourceCrop ? formatCropName(entry.sourceCrop) : t('residue_credit', { defaultValue: 'Residue nutrient credit' })}</strong>
-                        <span>{t('credit_added_on', { defaultValue: 'Credit added' })} · {entryDate}</span>
-                        <small>N {formatNumber(entry.nutrientsKg.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · P₂O₅ {formatNumber(entry.nutrientsKg.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · K₂O {formatNumber(entry.nutrientsKg.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</small>
-                      </div>
-                      <strong className="ledger-remaining">
-                        {t('credit_balance', { defaultValue: 'Available' })}<br />
-                        N {formatNumber(remaining.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · P {formatNumber(remaining.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · K {formatNumber(remaining.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg
-                      </strong>
-                    </div>
-                  );
-                }
+                const isCredit = entry.type === 'credit';
+                const remaining = isCredit
+                  ? (availableCredits.byCredit.get(entry.clientId) || { n: 0, p2o5: 0, k2o: 0 })
+                  : (entry.remainingInputsKg || { n: 0, p2o5: 0, k2o: 0 });
+                const nutrients = isCredit
+                  ? (entry.nutrientsKg || { n: 0, p2o5: 0, k2o: 0 })
+                  : (entry.appliedNutrientsKg || { n: 0, p2o5: 0, k2o: 0 });
+
                 return (
-                  <div className="ledger-entry" key={entry.clientId}>
-                    <span className="ledger-entry-icon plan"><Icon name="check" size={17} /></span>
-                    <div className="ledger-entry-main">
-                      <strong>{t('cycle_plan_for', { defaultValue: 'Next-cycle plan' })} · {formatCropName(entry.crop)}</strong>
-                      <span>{t('credits_applied_on', { defaultValue: 'Credits applied' })} · {entryDate}</span>
-                      <small>N {formatNumber(entry.appliedNutrientsKg.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · P₂O₅ {formatNumber(entry.appliedNutrientsKg.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg · K₂O {formatNumber(entry.appliedNutrientsKg.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</small>
+                  <div className={`ledger-card-item ${isCredit ? 'is-credit' : 'is-plan'}`} key={entry.clientId}>
+                    <div className="ledger-card-header">
+                      <div className="ledger-card-title-group">
+                        <span className={`ledger-card-badge-icon ${isCredit ? 'credit' : 'plan'}`}>
+                          <Icon name={isCredit ? 'plus' : 'check'} size={15} />
+                        </span>
+                        <div>
+                          <strong className="ledger-card-title">
+                            {isCredit
+                              ? (entry.sourceCrop ? formatCropName(entry.sourceCrop) : t('residue_credit', { defaultValue: 'Residue nutrient credit' }))
+                              : `${t('cycle_plan_for', { defaultValue: 'Next-cycle plan' })} · ${formatCropName(entry.crop)}`}
+                          </strong>
+                          <div className="ledger-card-meta-line">
+                            <span className={`ledger-type-chip ${isCredit ? 'chip-credit' : 'chip-plan'}`}>
+                              {isCredit ? t('credit_added', { defaultValue: 'Credit added' }) : t('credits_applied', { defaultValue: 'Credits applied' })}
+                            </span>
+                            <span className="ledger-dot-separator">•</span>
+                            <span className="ledger-date-text">{entryDate}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ledger-item-delete-btn"
+                        onClick={() => handleDeleteLedgerEntry(entry.clientId)}
+                        aria-label={t('delete_entry', { defaultValue: 'Delete entry' })}
+                        title={t('delete_entry', { defaultValue: 'Delete entry' })}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
                     </div>
-                    <strong className="ledger-remaining plan-remaining">
-                      {t('inputs_remaining', { defaultValue: 'To source' })}<br />
-                      N {formatNumber(entry.remainingInputsKg.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · P {formatNumber(entry.remainingInputsKg.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} · K {formatNumber(entry.remainingInputsKg.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg
-                    </strong>
+
+                    <div className="ledger-card-body">
+                      <div className="ledger-metrics-grid">
+                        <div className="ledger-metric-pill metric-n">
+                          <span className="metric-sym">N</span>
+                          <span className="metric-val">{formatNumber(nutrients.n, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</span>
+                        </div>
+                        <div className="ledger-metric-pill metric-p">
+                          <span className="metric-sym">P₂O₅</span>
+                          <span className="metric-val">{formatNumber(nutrients.p2o5, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</span>
+                        </div>
+                        <div className="ledger-metric-pill metric-k">
+                          <span className="metric-sym">K₂O</span>
+                          <span className="metric-val">{formatNumber(nutrients.k2o, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kg</span>
+                        </div>
+                      </div>
+
+                      <div className={`ledger-summary-pill ${isCredit ? 'pill-available' : 'pill-source'}`}>
+                        <span className="summary-pill-label">
+                          {isCredit ? t('credit_balance', { defaultValue: 'Available' }) : t('inputs_remaining', { defaultValue: 'To source' })}:
+                        </span>
+                        <span className="summary-pill-nums">
+                          N {formatNumber(remaining.n, { maximumFractionDigits: 1 })} · P {formatNumber(remaining.p2o5, { maximumFractionDigits: 1 })} · K {formatNumber(remaining.k2o, { maximumFractionDigits: 1 })} kg
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 );
               })}
@@ -1111,7 +1319,38 @@ export default function Recover() {
         </p>
       </section>
 
-      {/* Scientific Sources & Assumptions Modal */}
+      {/* Final Closed-Loop Completion Banner: MEASURE -> DETECT */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #0d3822 0%, #174d32 100%)', margin: '1.5rem 0' }}>
+        <span className="next-step-badge" style={{ color: '#86efac' }}>
+          {t('loop_complete_badge', { defaultValue: 'Closed-Loop Agriculture' })} ↺
+        </span>
+        <div className="next-step-title">
+          {t('cycle_complete_title', { defaultValue: 'Farm Cycle Completed!' })}
+        </div>
+        <div className="next-step-desc">
+          {t('cycle_complete_desc', { defaultValue: 'Nutrient credits are stored in your offline farm ledger for the next season. Return to start the cycle to detect early environmental conditions for the new planting.' })}
+        </div>
+        <button
+          type="button"
+          className="next-step-btn"
+          onClick={() => navigate('/risk-score')}
+        >
+          <Icon name="refreshCw" size={18} /> {t('restart_cycle_cta', { defaultValue: 'Start Next Farm Cycle →' })}
+        </button>
+        <div style={{ textAlign: 'center', marginTop: '0.2rem' }}>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            style={{ background: 'none', border: 'none', color: '#86efac', fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' }}
+          >
+            ← Back to Farm Cycle Wheel
+          </button>
+        </div>
+      </div>
+    </>
+  )}
+
+  {/* Scientific Sources & Assumptions Modal */}
       {showSourcesModal && (
         <div
           role="dialog"

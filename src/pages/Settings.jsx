@@ -114,18 +114,34 @@ function Settings() {
         <p style={{ color: 'var(--ink-muted)', fontSize: '0.9rem' }}>{t('farm_info_placeholder')}</p>
       </div>
 
+      {/* Presentation Mode Card */}
+      <div className="card">
+        <div className="card-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>{t('presentation_toggle', { defaultValue: 'Presentation Mode' })}</span>
+          <span className={`status-pill ${presentationMode ? 'status-synced' : 'status-pending'}`}>
+            {presentationMode ? t('on', { defaultValue: 'Active' }) : t('off', { defaultValue: 'Inactive' })}
+          </span>
+        </div>
+        <p className="settings-note" style={{ marginTop: '0.35rem', marginBottom: '0.75rem' }}>{t('presentation_data_help')}</p>
+        <div className="option-row option-row-static" style={{ padding: 0, border: 'none' }}>
+          <span style={{ fontSize: '0.9rem', color: 'var(--ink)' }}>{t('presentation_toggle', { defaultValue: 'Demo sensor & risk scenarios' })}</span>
+          <button
+            className={`toggle-button ${presentationMode ? 'is-on' : ''}`}
+            type="button"
+            role="switch"
+            aria-checked={presentationMode}
+            aria-label={t('presentation_toggle')}
+            onClick={togglePresentationData}
+          >
+            {presentationMode ? t('on') : t('off')}
+          </button>
+        </div>
+      </div>
+
+      {/* About Card */}
       <div className="card">
         <div className="card-label">{t('about')}</div>
         <p style={{ color: 'var(--ink-muted)', fontSize: '0.9rem' }}>{t('about_body')}</p>
-        <p className="settings-note" style={{ marginTop: '0.7rem' }}>{t('presentation_data_help')}</p>
-        <button
-          className={`presentation-toggle ${presentationMode ? 'is-on' : ''}`}
-          type="button"
-          role="switch"
-          aria-checked={presentationMode}
-          aria-label={t('presentation_toggle')}
-          onClick={togglePresentationData}
-        />
       </div>
     </div>
   )

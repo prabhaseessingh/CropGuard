@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
 import { RULES } from '../services/risk/riskRules.js';
@@ -345,35 +346,26 @@ function RiskScore() {
 
   return (
     <div className="page page-enter">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
+        <div className="step-tracker-pill">
+          <Icon name="sensor" size={14} /> DETECT: IoT & Weather Telemetry
+        </div>
+      </div>
+
       <h1>{t('risk_title')}</h1>
       <p className="page-subtitle">{t('risk_subtitle')}</p>
 
-      <div className="card">
-        <div className="card-label">Weather location</div>
-        <p className="settings-note">
-          Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
-          {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
-        </p>
-        <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
-          Use this device's location
-        </button>
-        {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+      {/* Detection Workflow Rule Card */}
+      <div className="card" style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '0.85rem 1rem', marginBottom: '1rem' }}>
+        <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#166534', textTransform: 'uppercase' }}>
+          {t('detection_flow_rule', { defaultValue: 'Detection Workflow Rule' })}
+        </div>
+        <div style={{ fontSize: '0.86rem', color: '#14532d', fontWeight: 600, marginTop: '0.2rem', lineHeight: 1.35 }}>
+          {t('detection_rule_desc', { defaultValue: 'Hardware sensors & weather detect early outbreak possibilities → Then confirm exact symptoms with leaf photo (PREDICT).' })}
+        </div>
       </div>
 
-      {presentationScenarios.length > 0 && (
-        <div className="card presentation-table-card">
-          <div className="card-label">{t('presentation_readings')}</div>
-          <div className="presentation-table-wrap">
-            <table className="presentation-table">
-              <thead><tr><th>{t('condition')}</th><th>{t('sensor_temp')}</th><th>{t('sensor_humidity')}</th><th>{t('sensor_moisture')}</th><th>{t('risk')}</th></tr></thead>
-              <tbody>{presentationScenarios.map((scenario) => <tr key={scenario.id}>
-                <td>{t(`condition_${scenario.id}`, { defaultValue: scenario.id })}</td><td>{scenario.temperature}°C</td><td>{scenario.humidity}%</td><td>{scenario.soilMoisture}%</td><td><strong>{scenario.topScore}/100</strong><br /><small>{t(`disease_${scenario.topDisease}`, { defaultValue: scenario.topDisease })}</small></td>
-              </tr>)}</tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
+      {/* 1. Disease Outbreak Risks (Farmer priority #1) */}
       {riskScores.length === 0 && (
         <div className="empty-state">
           <Icon name="sensor" className="empty-icon" size={34} />
@@ -387,9 +379,9 @@ function RiskScore() {
         </div>
       )}
 
-      <p className="settings-note">{riskStatus}</p>
-
-      {/* [D] Inline provenance dump REMOVED — now lives in the dev panel below */}
+      {riskScores.length > 0 && (
+        <p className="settings-note" style={{ marginBottom: '0.75rem' }}>{riskStatus}</p>
+      )}
 
       {riskScores.map((r) => (
         <div key={r.disease} className="disease-row">
@@ -414,11 +406,27 @@ function RiskScore() {
             {r.missingInputs?.length > 0 && ` ${t('risk_missing_inputs', { defaultValue: 'Missing' })}: ${r.missingInputs.join(', ')}.`}
           </p>
           {expanded === r.disease && (
-            <div className="disease-why">{t(`risk_explanation_${r.disease}`, { defaultValue: r.explanation })}</div>
+            <div className="disease-why">
+              <div>{t(`risk_explanation_${r.disease}`, { defaultValue: r.explanation })}</div>
+            </div>
           )}
         </div>
       ))}
 
+      {/* 2. Weather & Field Location */}
+      <div className="card" style={{ marginTop: '1.25rem' }}>
+        <div className="card-label">Weather location</div>
+        <p className="settings-note">
+          Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
+          {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
+        </p>
+        <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather} style={{ marginTop: '0.4rem' }}>
+          Use this device's location
+        </button>
+        {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+      </div>
+
+      {/* 3. IoT Field Sensor Stream */}
       <div className="card" style={{ marginTop: '1rem' }}>
         <div className="card-label">{t('connect_sensor')}</div>
         <button className="btn btn-secondary" style={{ width: '100%', marginTop: '0.5rem' }} onClick={connectToNode}>
@@ -439,6 +447,57 @@ function RiskScore() {
         <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
           Clear saved sensor test data
         </button>
+      </div>
+
+      {/* 4. Presentation Readings (if enabled) */}
+      {presentationScenarios.length > 0 && (
+        <div className="card presentation-table-card" style={{ marginTop: '1rem' }}>
+          <div className="card-label">{t('presentation_readings')}</div>
+          <div className="presentation-table-wrap">
+            <table className="presentation-table">
+              <thead>
+                <tr>
+                  <th>{t('condition')}</th>
+                  <th>{t('sensor_temp')}</th>
+                  <th>{t('sensor_humidity')}</th>
+                  <th>{t('sensor_moisture')}</th>
+                  <th>{t('risk')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {presentationScenarios.map((scenario) => (
+                  <tr key={scenario.id}>
+                    <td>{t(`condition_${scenario.id}`, { defaultValue: scenario.id })}</td>
+                    <td>{scenario.temperature}°C</td>
+                    <td>{scenario.humidity}%</td>
+                    <td>{scenario.soilMoisture}%</td>
+                    <td>
+                      <strong>{scenario.topScore}/100</strong>
+                      <br />
+                      <small>{t(`disease_${scenario.topDisease}`, { defaultValue: scenario.topDisease })}</small>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Sequential Next Step Banner: DETECT -> PREDICT */}
+      <div className="next-step-card">
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_predict_title', { defaultValue: 'Confirm with Leaf Photo (PREDICT)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_predict_desc', { defaultValue: 'Take or upload a close-up photo of the suspected rice leaf. The offline vision AI model will confirm disease presence.' })}
+        </div>
+        <Link to="/camera" className="next-step-btn">
+          <Icon name="camera" size={19} /> {t('proceed_to_step_2', { defaultValue: 'Confirm with Leaf Photo →' })}
+        </Link>
       </div>
     </div>
   );
