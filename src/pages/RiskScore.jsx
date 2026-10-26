@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
@@ -8,7 +8,6 @@ import { getConditions } from '../services/risk/weatherService.js';
 import { toRiskScoreRecords } from '../services/risk/riskContract.js';
 import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
-import { PRESENTATION_RISK_SCORES } from '../services/presentationData';
 
 // Preserved exactly -- must match the ESP32 firmware's advertised service.
 const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
@@ -97,9 +96,19 @@ function RiskScore() {
   const [irrigationSession, setIrrigationSession] = useState(null);
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
+  const bleSessionRef = useRef(null);
+  const lastSensorSampleAtRef = useRef(0);
+
+  // [A/B] Save a field condition toggle to prefs and re-run risk.
+  async function setFieldCondition(key, setter, value) {
+    setter(value);
+    await setPreference(key, value);
+    recalculateFromSensorHistory();
+  }
 
   async function recalculateFromSensorHistory() {
     try {
+      // [A] Load denseCanopy alongside the existing standingWater preference
       const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
         getSensorDataHistory(),
         getPreference('riskWeatherLocation'),
@@ -126,7 +135,11 @@ function RiskScore() {
 
       if (!conditions.input) {
         setRiskScores([]);
-        setRiskStatus('Not enough recent sensor data to calculate risk yet.');
+        setRiskStatus(
+          conditions.status === 'sensor_required'
+            ? 'Connect to sensor node to fetch data. Local sensor readings are required to calculate crop risk.'
+            : 'Not enough recent sensor data to calculate risk yet. Connect to sensor node to fetch data.'
+        );
         return;
       }
 
@@ -138,19 +151,22 @@ function RiskScore() {
       setRiskScores([]);
       setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
     }
-  }, []);
+  }
 
   useEffect(() => {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
     async function initialize() {
-      const [, savedLocation] = await Promise.all([
+      const [presentationMode, savedLocation, lastSampleAt] = await Promise.all([
         getPreference('presentationMode'),
         getPreference('riskWeatherLocation'),
+        getPreference('riskLastSensorSampleAt'),
       ]);
+      lastSensorSampleAtRef.current = Number(lastSampleAt) || 0;
       if (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon)) {
         setWeatherLocation(savedLocation);
       }
+      if (presentationMode) setPresentationScenarios(await getPresentationScenarios());
       refresh();
     }
     initialize();
@@ -184,7 +200,7 @@ function RiskScore() {
         bleSessionRef.current = null;
       }
     };
-  }, [recalculateFromSensorHistory]);
+  }, []);
 
   async function useDeviceLocationForWeather() {
     if (!navigator.geolocation) {
@@ -351,10 +367,59 @@ function RiskScore() {
           Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
           {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
         </p>
-        <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
-          Use this device's location
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
+            Use this device's location
+          </button>
+          <button type="button" className="text-button" style={{ fontSize: '0.78rem' }} onClick={() => setShowSources(true)}>
+            <Icon name="info" size={15} /> Scientific Sources
+          </button>
+        </div>
         {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+      </div>
+
+      {/* [A/B] Field conditions card — standingWater toggle now visible, denseCanopy added */}
+      <div className="card">
+        <div className="card-label">Field conditions</div>
+        <p className="settings-note">
+          These yes/no questions feed directly into the risk scores for Downy Mildew and Sheath Blight.
+          Set them once and they are remembered until you change them.
+        </p>
+        <FieldConditionToggle
+          label="Is there standing water or waterlogging in the field?"
+          hint="Affects Downy Mildew risk. A waterlogged field can raise the score significantly."
+          value={standingWater}
+          onChange={(v) => setFieldCondition('riskStandingWater', setStandingWater, v)}
+        />
+        <FieldConditionToggle
+          label="Is the canopy dense or the crop closely spaced?"
+          hint="Affects Sheath Blight risk. Dense canopy traps moisture and encourages the fungus."
+          value={denseCanopy}
+          onChange={(v) => setFieldCondition('riskDenseCanopy', setDenseCanopy, v)}
+        />
+      </div>
+
+      <div className="card">
+        <div className="card-label">Irrigation measurement</div>
+        <p className="settings-note">Measure pump flow separately from rainfall. The rain plate is raw ADC and is not millimetres. Irrigation depth estimate = measured litres ÷ irrigated area (1 L/m² = 1 mm).</p>
+        <label className="settings-note" htmlFor="irrigation-area">Area irrigated</label>
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <input id="irrigation-area" type="number" min="0.01" step="any" value={fieldArea} onChange={(event) => setFieldArea(event.target.value)} placeholder="Enter area" />
+          <select value={fieldAreaUnit} onChange={(event) => setFieldAreaUnit(event.target.value)} aria-label="Area unit">
+            <option value="acres">acres</option>
+            <option value="hectares">hectares</option>
+            <option value="m2">m²</option>
+          </select>
+        </div>
+        <button className="btn btn-secondary" type="button" onClick={irrigationSession && !irrigationSession.stoppedAt ? stopIrrigationSession : startIrrigationSession} disabled={!sensorConnected} style={{ width: '100%', marginTop: '0.6rem' }}>
+          {irrigationSession && !irrigationSession.stoppedAt ? 'Stop irrigation measurement' : 'Start irrigation measurement'}
+        </button>
+        {irrigationSession && (() => {
+          const areaM2 = irrigationSession.area * (irrigationSession.unit === 'acres' ? 4046.8564224 : irrigationSession.unit === 'hectares' ? 10000 : 1);
+          const litres = irrigationSession.flowLitreSeconds;
+          const depthMm = areaM2 > 0 ? litres / areaM2 : 0;
+          return <p className="settings-note" role="status">Estimated measured flow: {litres.toFixed(2)} L; applied depth: {depthMm.toFixed(3)} mm over the entered area. Duration: {Math.round(((irrigationSession.stoppedAt || irrigationDisplayTime) - irrigationSession.startedAt) / 60000)} min. This excludes any flow before Start, after Stop, and rainfall.</p>;
+        })()}
       </div>
 
       {presentationScenarios.length > 0 && (
@@ -372,9 +437,15 @@ function RiskScore() {
       )}
 
       {riskScores.length === 0 && (
-        <div className="empty-state">
-          <Icon name="sensor" className="empty-icon" size={34} />
-          <p>{riskStatus}</p>
+        <div className="empty-state" style={{ padding: '1.75rem 1rem', textAlign: 'center' }}>
+          <Icon name="sensor" className="empty-icon" size={38} />
+          <p style={{ fontWeight: 600, margin: '0.6rem 0 0.25rem', color: 'var(--ink)' }}>{riskStatus}</p>
+          <p className="settings-note" style={{ maxWidth: '24rem', margin: '0 auto 1.1rem' }}>
+            CropGuard calculates disease risk from on-field hardware sensors. Connect your ESP32 node to fetch fresh temperature, humidity, and leaf wetness readings.
+          </p>
+          <button className="btn btn-secondary" type="button" onClick={connectToNode} style={{ margin: '0 auto' }}>
+            <Icon name="sensor" size={19} /> {sensorConnected ? 'Sensor stream active' : 'Connect to sensor node to fetch data'}
+          </button>
         </div>
       )}
 
@@ -407,8 +478,8 @@ function RiskScore() {
           </div>
           </button>
           <p className="settings-note">
-            {t('risk_band_label', { band: t(`risk_band_${r.band}`, { defaultValue: r.band || 'not available' }) })}
-            {r.missingInputs?.length > 0 && ` ${t('risk_missing_inputs', { defaultValue: 'Missing' })}: ${r.missingInputs.join(', ')}.`}
+            Confidence: {r.confidence}. Band: {r.band || 'not available'}.
+            {r.missingInputs?.length > 0 && ` Missing: ${r.missingInputs.join(', ')}.`}
           </p>
           {expanded === r.disease && (
             <div className="disease-why">{t(`risk_explanation_${r.disease}`, { defaultValue: r.explanation })}</div>
@@ -436,7 +507,200 @@ function RiskScore() {
         <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
           Clear saved sensor test data
         </button>
-      </div>}
+      </div>
+
+      {/* [C] Dev Info panel — button + collapsible panel */}
+      <div className="card" style={{ marginTop: '1rem' }}>
+        <button
+          type="button"
+          className="text-button"
+          style={{ fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+          onClick={() => setShowDevPanel((v) => !v)}
+          aria-expanded={showDevPanel}
+        >
+          <Icon name="info" size={15} />
+          {showDevPanel ? '▲ Hide sensor & data diagnostics' : '▼ Show sensor & data diagnostics'}
+        </button>
+
+        {showDevPanel && (
+          <div style={{ marginTop: '0.75rem', fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+
+            {/* Weather data source + age */}
+            <p style={{ margin: '0.25rem 0', fontWeight: 600 }}>Weather data</p>
+            <p style={{ margin: '0.1rem 0' }}>
+              Status: <strong>{riskStatus}</strong>
+              {weatherAgeHours !== null && ` · Weather data age: ${weatherAgeHours} h`}
+            </p>
+            {weatherLocation && (
+              <p style={{ margin: '0.1rem 0' }}>
+                Location: {weatherLocation.lat.toFixed(5)}, {weatherLocation.lon.toFixed(5)}
+              </p>
+            )}
+
+            {/* Provenance table — where each input came from */}
+            {Object.keys(riskProvenance).length > 0 && (
+              <>
+                <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>Input provenance (per feature)</p>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', paddingBottom: '0.2rem', borderBottom: '1px solid var(--ink-muted)' }}>Feature</th>
+                      <th style={{ textAlign: 'left', paddingBottom: '0.2rem', borderBottom: '1px solid var(--ink-muted)' }}>Source</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(riskProvenance).map(([feature, source]) => (
+                      <tr key={feature}>
+                        <td style={{ padding: '0.15rem 0.5rem 0.15rem 0', fontFamily: 'monospace' }}>{feature}</td>
+                        <td style={{ padding: '0.15rem 0' }}>
+                          <span style={{
+                            display: 'inline-block', padding: '0.1rem 0.4rem', borderRadius: '0.25rem', fontSize: '0.75rem',
+                            background: source === 'sensor' ? '#e6f4ea' : source === 'api' ? '#e8f0fe' : source === 'blend' ? '#fef9e7' : '#f5f5f5',
+                            color: source === 'sensor' ? '#1b5e20' : source === 'api' ? '#1a3a8c' : source === 'blend' ? '#795a00' : 'var(--ink-muted)',
+                          }}>
+                            {source ?? 'missing'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+
+            {/* ESP32 sensor diagnostics */}
+            {sensorDiagnostics && (
+              <>
+                <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>ESP32 sensor diagnostics</p>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <tbody>
+                    {[
+                      ['Total rows in history', sensorDiagnostics.totalRows],
+                      ['Recent rows (within lookback)', sensorDiagnostics.recentRows],
+                      ['Rows with valid temperature', sensorDiagnostics.temperatureRows],
+                      ['Rows with valid humidity', sensorDiagnostics.humidityRows],
+                      ['Rows with valid leaf wetness', sensorDiagnostics.leafWetnessRows],
+                      ['Distinct leaf-wetness hours observed', sensorDiagnostics.leafWetnessObservedHours],
+                      ['Rows where RTC time was trusted', sensorDiagnostics.rtcTrustedRows],
+                      ['Rows where phone time was used instead', sensorDiagnostics.rtcFallbackRows],
+                    ].map(([label, val]) => (
+                      <tr key={label}>
+                        <td style={{ padding: '0.15rem 0.5rem 0.15rem 0', color: 'var(--ink-muted)' }}>{label}</td>
+                        <td style={{ padding: '0.15rem 0', fontFamily: 'monospace' }}>{val ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+
+            {/* Sensor extras (non-scoring channels) */}
+            {sensorExtras && (
+              <>
+                <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>Sensor extras (not used in scoring)</p>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <tbody>
+                    {[
+                      ['Field soil temperature (24 h mean)', sensorExtras.soilTempC !== null ? `${sensorExtras.soilTempC?.toFixed(1)} °C` : null],
+                      ['Compost temperature (latest)', sensorExtras.compostTempC !== null ? `${sensorExtras.compostTempC?.toFixed(1)} °C` : null],
+                      ['Compost temperature (72 h max)', sensorExtras.compostTempMax72hC !== null ? `${sensorExtras.compostTempMax72hC?.toFixed(1)} °C` : null],
+                      ['Water flow (latest)', sensorExtras.waterFlowLitresPerMinute !== null ? `${sensorExtras.waterFlowLitresPerMinute?.toFixed(2)} L/min` : null],
+                    ].map(([label, val]) => (
+                      <tr key={label}>
+                        <td style={{ padding: '0.15rem 0.5rem 0.15rem 0', color: 'var(--ink-muted)' }}>{label}</td>
+                        <td style={{ padding: '0.15rem 0', fontFamily: 'monospace' }}>{val ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+
+            {/* Field conditions summary */}
+            <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>Field conditions (current saved values)</p>
+            <p style={{ margin: '0.1rem 0' }}>
+              Standing water: <strong>{standingWater === null ? 'Not set' : standingWater ? 'Yes' : 'No'}</strong>
+              {' · '}
+              Dense canopy: <strong>{denseCanopy === null ? 'Not set' : denseCanopy ? 'Yes' : 'No'}</strong>
+            </p>
+            <p style={{ margin: '0.4rem 0 0', fontSize: '0.75rem' }}>
+              DHT11 RH trust ceiling: {CONFIG.sensor.rhTrustCeilingPct}% — readings at or above this are replaced by API values (DHT11 is not specified above ~80% RH).
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* [E] Scientific Sources modal — expanded with formula explanation + proper citations */}
+      {showSources && (
+        <div role="dialog" aria-modal="true" aria-labelledby="risk-sources-title" onClick={() => setShowSources(false)} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <section className="card" style={{ width: 'min(100%, 40rem)', maxHeight: '86vh', overflowY: 'auto', padding: '1rem' }} onClick={(event) => event.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
+              <h2 id="risk-sources-title">Scientific sources and scoring notes</h2>
+              <button className="btn btn-secondary" type="button" onClick={() => setShowSources(false)}>Close</button>
+            </div>
+
+            {/* How scoring works */}
+            <details style={{ margin: '0.6rem 0', background: 'var(--surface-alt, #f8f9fa)', borderRadius: '0.4rem', padding: '0.6rem' }}>
+              <summary style={{ fontWeight: 600, cursor: 'pointer' }}>How the risk score is calculated</summary>
+              <div style={{ marginTop: '0.5rem', fontSize: '0.85rem', lineHeight: 1.55 }}>
+                <p>Each disease has a set of <strong>weather rules</strong>. Each rule scores points based on current conditions — for example, morning humidity ≥ 90 % earns 30 out of 30 points for Rice Blast, whereas 85–89 % earns 25. All rules for a disease add up to a maximum of 100 points.</p>
+                <p style={{ marginTop: '0.4rem' }}><strong>Missing data:</strong> If a sensor or API value is unavailable, that rule contributes <em>0.4 × its max points</em> (a slight below-average default). If fewer than 50 % of the 100 points can be evaluated at all, no score is shown ("insufficient data").</p>
+                <p style={{ marginTop: '0.4rem' }}><strong>Moisture gate:</strong> If morning humidity is known and is below the disease's minimum threshold (e.g. below 75 % for Rice Blast), the score is hard-capped at 29 ("low"), because these diseases cannot spread in dry air regardless of other conditions.</p>
+                <p style={{ marginTop: '0.4rem' }}><strong>Condition gate:</strong> For Downy Mildew, if standing water is confirmed absent, the score is capped at 29. This reflects that <em>Sclerophthora macrospora</em> requires waterlogging to establish.</p>
+                <p style={{ marginTop: '0.4rem' }}><strong>Evidence cap:</strong> Downy Mildew is rated "weak evidence" (no rice-specific weather threshold study found), so its score is further capped at 54 ("moderate" ceiling) even in the worst conditions.</p>
+                <p style={{ marginTop: '0.4rem' }}><strong>Cultivar multiplier:</strong> Susceptible varieties multiply the raw score by 1.3; resistant varieties by 0.5. This is from the v1 scorecard (source: Meena et al. 2024, TNAU — verify).</p>
+                <p style={{ marginTop: '0.4rem' }}><strong>Score bands:</strong> 0–29 = Low · 30–54 = Moderate · 55–74 = High · 75–100 = Critical</p>
+              </div>
+            </details>
+
+            {/* Per-disease source notes */}
+            <p style={{ fontSize: '0.82rem', color: 'var(--ink-muted)', margin: '0.4rem 0 0.6rem' }}>
+              References that inform rule thresholds. They do not validate current scoring weights for your specific region — local agronomist review is needed before operational use.
+            </p>
+            {CONFIG.enabledDiseases.map((disease) => (
+              <details key={disease} style={{ margin: '0.4rem 0' }}>
+                <summary>{t(`disease_${disease}`, { defaultValue: disease })} — evidence: {RULES[disease]?.evidence ?? 'not rated'}</summary>
+                <ul style={{ marginTop: '0.3rem', fontSize: '0.82rem' }}>
+                  {(RULES[disease]?.sources ?? []).map((source) => <li key={source}>{source}</li>)}
+                </ul>
+              </details>
+            ))}
+
+            {/* General references with verifiable links */}
+            <p style={{ fontWeight: 600, marginTop: '0.8rem', marginBottom: '0.3rem' }}>General references</p>
+            <ul style={{ fontSize: '0.83rem', lineHeight: 1.6 }}>
+              <li>
+                <a href="https://open-meteo.com/en/docs" target="_blank" rel="noreferrer">Open-Meteo Forecast API documentation</a>: hourly weather variables, units, forecast/history window settings and timezone behaviour. All API weather values in this app come from Open-Meteo.
+              </li>
+              <li>
+                <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC7542031/" target="_blank" rel="noreferrer">Kim et al. (2020) — EPIRICE daily rice blast risk model (PMC7542031)</a>: describes a mechanistic epidemic model for rice blast using temperature, leaf wetness and relative humidity as primary drivers. Confirms leaf-wetness duration and night temperature as key inputs.
+              </li>
+              <li>
+                <a href="https://doi.org/10.1080/03650340.2022.2163744" target="_blank" rel="noreferrer">Mousumi et al. (2023) — rice weather-information needs (Archives of Agronomy and Soil Science)</a>: reviews humidity, rainfall and multi-hour leaf wetness thresholds relevant to rice disease forecasting in South Asia.
+              </li>
+              <li>
+                <a href="https://www.specmeters.com/leaf-wetness-sensor/" target="_blank" rel="noreferrer">Spectrum leaf-wetness sensor description</a>: resistance-based wetness measurement. The sensor detects wetness on a surrogate leaf surface — it does not measure rainfall depth or volume.
+              </li>
+              <li>
+                <a href="https://www.youngusa.com/blog/how-we-calibrate-our-tipping-bucket-rain-gauges/" target="_blank" rel="noreferrer">R. M. Young tipping-bucket calibration notes</a>: rainfall depth requires a calibrated catchment area and known water volume per tip. This calibration does not apply to the raw analog rain detection plate on this ESP32.
+              </li>
+              <li>
+                <a href="https://www.epa.gov/sustainable-management-food/composting" target="_blank" rel="noreferrer">US EPA composting overview</a>: compost temperature is useful for monitoring compost hygienisation. It is recorded as a sensor extra but is not used as a disease-weather input in this engine.
+              </li>
+              <li>
+                <a href="https://www.irri.org/rice-doctor" target="_blank" rel="noreferrer">IRRI Rice Doctor</a>: plant pathology reference for rice diseases including Bacterial Leaf Blight, Sheath Blight and Bacterial Leaf Streak — used to cross-check temperature and humidity thresholds in the rule tables.
+              </li>
+              <li>
+                <a href="https://agritech.tnau.ac.in/crop_protection/crop_prot_crop diseases_cereals_paddy1.html" target="_blank" rel="noreferrer">TNAU Agritech — Paddy diseases</a>: Tamil Nadu Agricultural University extension resource. Cited for Sheath Blight (28–32 °C, RH 96–100 %) and Rice Blast thresholds. Verify current page content before citing formally.
+              </li>
+            </ul>
+
+            <p style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', marginTop: '0.8rem' }}>
+              ⚠️ Downy Mildew (<em>Sclerophthora macrospora</em>): no peer-reviewed rice-specific weather-threshold study was found. The rule thresholds are extrapolated from wheat and maize datasheets and are marked "weak evidence". Dropping this disease from the enabled list is a valid choice — discuss with your agronomist.
+            </p>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

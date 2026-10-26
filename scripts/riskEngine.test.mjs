@@ -4,6 +4,8 @@
 import { calculateAllRisks, RULES } from '../src/services/risk/riskEngine.js';
 import { normalizeInput, toRiskScoreRecord, CONFIDENCE } from '../src/services/risk/riskContract.js';
 import { CONFIG } from '../src/services/risk/riskConfig.js';
+import { getConditions, fuse } from '../src/services/risk/weatherService.js';
+import { sensorFeatures } from '../src/services/risk/sensorAdapter.js';
 
 let pass = 0, fail = 0;
 const assert = (label, actual, expected) => {
@@ -96,6 +98,53 @@ assert('tempMaxC clamped to 60',  ni.tempMaxC, 60);
 assert('rhMorningPct clamped to 100', ni.rhMorningPct, 100);
 assert('standingWater kept as boolean true', ni.standingWater, true);
 assert('denseCanopy kept as boolean false', ni.denseCanopy, false);
+
+// ── Hardware-First enforcement: Case 4 blocks API-only scoring ────────────
+console.log('\n[12] Hardware-First check: Case 4 (online but sensor missing/stale)');
+const case4Res = await getConditions({
+  lat: 12.97, lon: 77.59,
+  sensorRows: [], // no sensor rows
+  online: true,
+  fetchImpl: async () => ({
+    ok: true,
+    json: async () => ({
+      hourly: { time: ['2026-10-26T00:00'], temperature_2m: [25], relative_humidity_2m: [80], precipitation: [0], wind_speed_10m: [5], shortwave_radiation: [300] }
+    })
+  })
+});
+assert('Case 4 status is sensor_required', case4Res.status, 'sensor_required');
+assert('Case 4 input is null', case4Res.input, null);
+
+// ── Offline Sensor Rain Approximation ─────────────────────────────────────────
+console.log('\n[13] Sensor rain approximation from analog rain_raw readings');
+const now = Date.now();
+const rainSensorRows = [
+  // 1 hour ago: light rain (ADC 2500) -> 1.5 mm
+  { rtc: null, timestamp: now - 3600000, temperature: 26, humidity: 75, leaf_wet_raw: 1500, rain_raw: 2500 },
+  // 2 hours ago: moderate rain (ADC 1800) -> 4.0 mm
+  { rtc: null, timestamp: now - 7200000, temperature: 25, humidity: 78, leaf_wet_raw: 1500, rain_raw: 1800 },
+];
+const sf = sensorFeatures(rainSensorRows, now);
+assert('sensor features usable', sf.usable, true);
+approx('approx rainfallMm is ~5.5 mm', sf.features.rainfallMm, 5.5, 0.2);
+
+// ── Confidence score adjustments ──────────────────────────────────────────────
+console.log('\n[14] Confidence score adjustments');
+const offlineInput = {
+  tempMinC: 22, tempMaxC: 30, rhMorningPct: 75, leafWetnessHours: 8,
+  rainfallMm: 5.5, rainApproximated: true,
+  source: 'sensor'
+};
+const offlineBlast = calculateAllRisks(offlineInput).find(r => r.disease === 'rice_blast');
+assert('offline approximated rain yields partial confidence', offlineBlast?.confidence, CONFIDENCE.PARTIAL);
+
+const onlineInput = {
+  tempMinC: 22, tempMaxC: 30, rhMorningPct: 75, leafWetnessHours: 8,
+  rainfallMm: 15, rainApproximated: false, windSpeed: 8, solarRadiation: 300,
+  source: 'live'
+};
+const onlineBlast = calculateAllRisks(onlineInput).find(r => r.disease === 'rice_blast');
+assert('full live data yields full confidence', onlineBlast?.confidence, CONFIDENCE.FULL);
 
 // ── Summary ───────────────────────────────────────────────────────────────────
 console.log(`\n${'─'.repeat(50)}`);

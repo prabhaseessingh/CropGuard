@@ -98,6 +98,8 @@ export function normalizeInput(raw) {
     source: raw.source ?? DATA_SOURCES.MANUAL,
     fetchedAt: raw.fetchedAt ?? Date.now(),
     presetId: raw.presetId,
+    rainApproximated: Boolean(raw.rainApproximated),
+    rhUncertain: Boolean(raw.rhUncertain),
   };
 }
 

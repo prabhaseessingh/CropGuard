@@ -93,7 +93,9 @@ export function calculateRisk(disease, rawInput) {
 
   return {
     ...base, score, band: scoreToBand(score), capped, multiplier: Math.round(multiplier * 100) / 100,
-    confidence: available === 100 ? CONFIDENCE.FULL : CONFIDENCE.PARTIAL,
+    confidence: (available === 100 && !inp.rainApproximated && !inp.rhUncertain && inp.source !== 'sensor')
+      ? CONFIDENCE.FULL
+      : CONFIDENCE.PARTIAL,
   };
 }
 

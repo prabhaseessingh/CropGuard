@@ -51,6 +51,29 @@ const isWet = (v) => {
 };
 
 /** Wet hours/day from a wet-plate series for ONE day of rows; null if too few hours were covered (A12). */
+/** Approximates rainfall mm for ONE day of rows from the analog rain plate */
+function rainMmForDay(rs) {
+  const { dryThreshold = 3200, lightThreshold = 2200, moderateThreshold = 1200, ratesMmPerHour } = CONFIG.sensor.rainProbe ?? {};
+  const rates = ratesMmPerHour ?? { light: 1.5, moderate: 4.0, heavy: 8.0 };
+  const hrs = new Map();
+  for (const r of rs) {
+    if (!ok(r.rain)) continue;
+    const h = hrs.get(r.t.getHours()) ?? [];
+    h.push(r.rain);
+    hrs.set(r.t.getHours(), h);
+  }
+  if (hrs.size === 0) return null;
+  let totalMm = 0;
+  for (const readings of hrs.values()) {
+    const avgAdc = mean(readings);
+    if (avgAdc == null || avgAdc > dryThreshold) continue;
+    if (avgAdc > lightThreshold) totalMm += rates.light;
+    else if (avgAdc > moderateThreshold) totalMm += rates.moderate;
+    else totalMm += rates.heavy;
+  }
+  return totalMm;
+}
+
 function wetHoursForDay(rs, key) {
   const hrs = new Map();
   for (const r of rs) {
@@ -152,7 +175,7 @@ export function sensorFeatures(rows, now = Date.now()) {
   const days = new Map();
   for (const r of recent) (days.get(dayKey(r.t)) ?? days.set(dayKey(r.t), []).get(dayKey(r.t))).push(r);
 
-  const mins = [], maxs = [], rhM = [], rhE = [], dailyRh = [], leafW = [];
+  const mins = [], maxs = [], rhM = [], rhE = [], dailyRh = [], leafW = [], dailyRain = [];
   let daysWithSingleTemperatureSample = 0;
   let daysWithWetnessSamples = 0;
   let wetnessHoursObserved = 0;
@@ -173,6 +196,8 @@ export function sensorFeatures(rows, now = Date.now()) {
     }
     const lw = wetHoursForDay(rs, 'leaf');
     if (lw !== null) leafW.push(lw);
+    const rMm = rainMmForDay(rs);
+    if (rMm !== null) dailyRain.push(rMm);
   }
 
   const latestRh = recent.filter((r) => ok(r.rh)).sort((a, b) => b.t - a.t)[0]?.rh ?? null;
@@ -189,14 +214,27 @@ export function sensorFeatures(rows, now = Date.now()) {
     notes.push(`Leaf-wetness samples cover ${wetnessHoursObserved} distinct hour(s) across ${daysWithWetnessSamples} day(s); measured wet hours may undercount the true daily duration.`);
   }
 
+  const totalRainMm = dailyRain.length ? Math.round(dailyRain.reduce((acc, x) => acc + x, 0) * 10) / 10 : null;
+  if (totalRainMm !== null && totalRainMm > 0) {
+    notes.push(`Rainfall approximated from sensor: ~${totalRainMm} mm over observed window.`);
+  }
+
+  let rhCeilingExceeded = false;
+  if (ceil !== null) {
+    const rhVal = mean(rhM);
+    if (rhVal !== null && rhVal >= ceil) {
+      rhCeilingExceeded = true;
+      notes.push(`rhMorningPct at/above DHT11 ceiling ${ceil}% (sensor accuracy reduced)`);
+    }
+  }
+
   const features = {
     tempMinC: mean(mins), tempMaxC: mean(maxs), rhMorningPct: mean(rhM), rhEveningPct: mean(rhE),
     leafWetnessHours: mean(leafW),                 // MEASURED, replaces the RH-based estimate (weighted in fuse())
+    rainfallMm: totalRainMm,                       // APPROXIMATED from analog raindrop plate when offline
+    rainApproximated: totalRainMm !== null,
+    rhCeilingExceeded,
   };
-  // DHT11: RH at/above the trusted ceiling cannot separate 85% from 95% => drop it and let the API value stand.
-  if (ceil !== null) for (const k of ['rhMorningPct', 'rhEveningPct']) {
-    if (features[k] !== null && features[k] >= ceil) { features[k] = null; notes.push(`${k} at/above sensor ceiling ${ceil}% - ignored`); }
-  }
 
   // ---- non-scoring summaries for other modules (last 24 h unless stated) ----
   const last24 = recent.filter((r) => now - r.t.getTime() <= 24 * 3.6e6);

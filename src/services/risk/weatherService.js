@@ -40,18 +40,77 @@ async function fetchPayload(lat, lon, fetchImpl) {
   } finally { clearTimeout(timer); }
 }
 
-/** A12: blend sensor and API per field; the sensor alone if the API has nothing. Returns provenance per field. */
+/**
+ * Hardware-first fusion:
+ * - Temperature & Leaf Wetness: STRICT SENSOR ONLY. Never fetched from API.
+ * - Wind, Solar, Sunshine: Unconditional API (hardware node has no anemometer/pyranometer).
+ * - Rainfall: Preferred from API when online; falls back to sensor approximation when offline.
+ * - Relative Humidity: Sensor when < 80%; fallback to API when >= 80% (DHT11 ceiling limitation).
+ */
 export function fuse(api, sensor) {
-  const wm = CONFIG.sensor.weight, out = { ...api }, provenance = {};
-  const preferSensor = new Set(CONFIG.sensor.preferSensorFields);
-  for (const k of Object.keys(api)) provenance[k] = api[k] === null || api[k] === undefined ? null : 'api';
-  for (const [k, sv] of Object.entries(sensor)) {
-    if (sv === null || sv === undefined) continue;
-    const w = wm[k] ?? wm.default;
-    if (api[k] === null || api[k] === undefined) { out[k] = sv; provenance[k] = 'sensor'; }
-    else if (preferSensor.has(k)) { out[k] = sv; provenance[k] = 'sensor'; }
-    else { out[k] = (1 - w) * api[k] + w * sv; provenance[k] = 'blend'; }
+  const out = {};
+  const provenance = {};
+  const ceil = CONFIG.sensor.rhTrustCeilingPct ?? 80;
+
+  // (1) Strict sensor-only: temperature and leaf wetness
+  out.tempMinC = sensor.tempMinC ?? null;
+  out.tempMaxC = sensor.tempMaxC ?? null;
+  provenance.tempMinC = out.tempMinC !== null ? 'sensor' : null;
+  provenance.tempMaxC = out.tempMaxC !== null ? 'sensor' : null;
+
+  out.leafWetnessHours = sensor.leafWetnessHours ?? null;
+  provenance.leafWetnessHours = out.leafWetnessHours !== null ? 'sensor' : null;
+
+  // (2) Unconditional API: wind, solar radiation, sunshine
+  out.windSpeed = api.windSpeed ?? null;
+  out.solarRadiation = api.solarRadiation ?? null;
+  out.sunshineHours = api.sunshineHours ?? null;
+  provenance.windSpeed = out.windSpeed !== null ? 'api' : null;
+  provenance.solarRadiation = out.solarRadiation !== null ? 'api' : null;
+  provenance.sunshineHours = out.sunshineHours !== null ? 'api' : null;
+
+  // (3) Rainfall: prefer API when online; fallback to sensor approximation when offline
+  const apiHasRain = api.rainfallMm !== null && api.rainfallMm !== undefined;
+  if (apiHasRain) {
+    out.rainfallMm = api.rainfallMm;
+    provenance.rainfallMm = 'api';
+    out.rainApproximated = false;
+  } else if (sensor.rainfallMm !== null && sensor.rainfallMm !== undefined) {
+    out.rainfallMm = sensor.rainfallMm;
+    provenance.rainfallMm = 'sensor';
+    out.rainApproximated = true;
+  } else {
+    out.rainfallMm = null;
+    provenance.rainfallMm = null;
+    out.rainApproximated = false;
   }
+
+  // (4) Relative Humidity: sensor when < 80%; API when >= 80% (DHT11 ceiling)
+  let rhUncertain = false;
+  for (const k of ['rhMorningPct', 'rhEveningPct']) {
+    const sRh = sensor[k];
+    const aRh = api[k];
+    const sExceedsCeiling = sRh !== null && sRh !== undefined && sRh >= ceil;
+
+    if (sExceedsCeiling && aRh !== null && aRh !== undefined) {
+      // Sensor is in saturated/unreliable region -> use API
+      out[k] = aRh;
+      provenance[k] = 'api';
+    } else if (sRh !== null && sRh !== undefined) {
+      // Sensor reading used
+      out[k] = sRh;
+      provenance[k] = 'sensor';
+      if (sExceedsCeiling) rhUncertain = true; // Saturated but no API available
+    } else if (aRh !== null && aRh !== undefined) {
+      out[k] = aRh;
+      provenance[k] = 'api';
+    } else {
+      out[k] = null;
+      provenance[k] = null;
+    }
+  }
+  out.rhUncertain = rhUncertain;
+
   return { features: out, provenance };
 }
 
@@ -96,17 +155,25 @@ export async function getConditions({
 
   const s = sensorFeatures(sensorRows, now);
   notes.push(...s.notes);
-  if (!payload && !s.usable) return { input: null, status: 'manual_needed', ageHours: null, provenance: {}, extras: s.extras, notes };
+
+  // Hardware-First check: local sensor data is REQUIRED to calculate risk.
+  // When sensor data is missing or stale (>6h), never calculate risk from API alone.
+  if (!s.usable) {
+    return {
+      input: null,
+      status: 'sensor_required',
+      ageHours: payload ? Math.round(((now - fetchedAt) / 3.6e6) * 10) / 10 : null,
+      provenance: {},
+      extras: s.extras,
+      sensorDiagnostics: s.diagnostics,
+      notes: [...notes, 'Sensor data is missing or older than 6 hours. Connect to sensor node to fetch data.'],
+    };
+  }
 
   const api = payload
     ? featuresFromPayload(payload)
     : Object.fromEntries(Object.keys(s.features).map((k) => [k, null]));
-  const { features, provenance } = s.usable
-    ? fuse(api, s.features)
-    : {
-        features: api,
-        provenance: Object.fromEntries(Object.keys(api).map((k) => [k, api[k] === null || api[k] === undefined ? null : 'api'])),
-      };
+  const { features, provenance } = fuse(api, s.features);
 
   const input = normalizeInput({
     ...features, ...farm,

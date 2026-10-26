@@ -71,6 +71,12 @@ export const CONFIG = Object.freeze({
     weight: { default: 0.5, leafWetnessHours: 0.7 },
     preferSensorFields: ['tempMinC', 'tempMaxC', 'rhMorningPct', 'rhEveningPct', 'leafWetnessHours'],
     wetProbe: { wetWhen: 'below', threshold: 2000 },
+    rainProbe: {
+      dryThreshold: 3200,
+      lightThreshold: 2200,
+      moderateThreshold: 1200,
+      ratesMmPerHour: { light: 1.5, moderate: 4.0, heavy: 8.0 },
+    },
     minHoursCoveredPerDay: 20,
   },
 
