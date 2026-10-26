@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { getRecentPredictions, savePrediction, getOrCreateActiveFarm } from '../db/indexedDB'
 import { predictDiseaseOffline } from '../services/offlineInference'
+import { inferDiseaseOnline } from '../services/onlineAi.js'
 import Icon from '../components/Icon'
 import { downscaleImage } from '../utils/imageUtils.js'
 import ScanImage from '../components/ScanImage.jsx'
@@ -85,7 +86,7 @@ function loadFileImage(file) {
 }
 
 function Camera() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const videoRef = useRef(null);
   const galleryInputRef = useRef(null);
@@ -100,6 +101,7 @@ function Camera() {
   const [analysisPreviewStage, setAnalysisPreviewStage] = useState('original');
   const [recentScansOpen, setRecentScansOpen] = useState(false);
   const [recentScans, setRecentScans] = useState([]);
+  const [onlineAiConsent, setOnlineAiConsent] = useState(false);
 
   function analysisStatus(message) {
     const messages = {
@@ -223,14 +225,36 @@ function Camera() {
         diseaseLabel: null,
         confidence: null,
       });
-      const result = await predictDiseaseOffline(allShots.map((shot) => shot.dataUrl), (progress, message, details) => {
-        setAnalysisProgress(progress);
-        setAnalysisMessage(analysisStatus(message));
-        if (details?.previewUrl) {
-          setAnalysisPreview(details.previewUrl);
-          setAnalysisPreviewStage(details.stage || 'original');
+      let result;
+      let onlineFallback = false;
+      if (onlineAiConsent && navigator.onLine) {
+        setAnalysisProgress(20);
+        setAnalysisMessage(t('analysis_online'));
+        try {
+          result = await inferDiseaseOnline(
+            allShots.map((shot) => shot.dataUrl),
+            i18n.resolvedLanguage || i18n.language,
+          );
+        } catch {
+          onlineFallback = true;
         }
-      });
+      }
+      if (!result) {
+        result = await predictDiseaseOffline(allShots.map((shot) => shot.dataUrl), (progress, message, details) => {
+          setAnalysisProgress(progress);
+          setAnalysisMessage(analysisStatus(message));
+          if (details?.previewUrl) {
+            setAnalysisPreview(details.previewUrl);
+            setAnalysisPreviewStage(details.stage || 'original');
+          }
+        });
+        result = {
+          ...result,
+          source: 'offline_onnx',
+          syncStatus: 'offline',
+          onlineFallback,
+        };
+      }
       await savePrediction({ ...record, ...result });
       navigate('/result');
     } catch (error) {
@@ -383,6 +407,29 @@ function Camera() {
       )}
 
       {/* Primary Action Button (Prominent right below photo workspace) */}
+      <div className="card">
+        <label style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start' }}>
+          <input
+            type="checkbox"
+            checked={onlineAiConsent}
+            onChange={(event) => setOnlineAiConsent(event.target.checked)}
+            disabled={submitting}
+          />
+          <span>{t('online_ai_consent')}</span>
+        </label>
+        <p className="settings-note">{t('online_ai_privacy')}</p>
+      </div>
+
+      <div className="detect-note">
+        <Icon name="info" size={17} />
+        <span>{t('local_image_note', { defaultValue: 'Photos are resized on this device before analysis. Your images are not uploaded for detection.' })}</span>
+      </div>
+
+      <div className="model-readiness-warning" role="note">
+        <Icon name="alert" size={18} />
+        <span>{t('rice_model_warning', { defaultValue: 'Rice detection is not ready yet: the connected model still recognizes tomato diseases. Replace it with a rice model before relying on results.' })}</span>
+      </div>
+
       <button
         className="btn btn-primary detect-submit"
         type="button"

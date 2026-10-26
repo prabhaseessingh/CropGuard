@@ -39,9 +39,9 @@ const SENSOR_FIELDS = [
 // Renders three buttons: Yes / No / Not sure, for a boolean-or-null field.
 function FieldConditionToggle({ label, hint, value, onChange }) {
   const opts = [
-    { v: true,  label: 'Yes' },
+    { v: true, label: 'Yes' },
     { v: false, label: 'No' },
-    { v: null,  label: 'Not sure' },
+    { v: null, label: 'Not sure' },
   ];
   return (
     <div style={{ marginTop: '0.75rem' }}>
@@ -99,10 +99,7 @@ function RiskScore() {
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
 
-  const bleSessionRef = useRef(null);
-  const lastSensorSampleAtRef = useRef(0);
-
-  const recalculateFromSensorHistory = useCallback(async () => {
+  async function recalculateFromSensorHistory() {
     try {
       const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
         getSensorDataHistory(),
@@ -118,7 +115,7 @@ function RiskScore() {
         lon: savedLocation?.lon,
         farm: {
           standingWater: typeof savedStandingWater === 'boolean' ? savedStandingWater : null,
-          denseCanopy:   typeof savedDenseCanopy   === 'boolean' ? savedDenseCanopy   : null,  // [A] NEW
+          denseCanopy: typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null,  // [A] NEW
         },
         sensorRows,
       });
@@ -391,15 +388,15 @@ function RiskScore() {
             aria-expanded={expanded === r.disease}
             onClick={() => setExpanded(expanded === r.disease ? null : r.disease)}
           >
-          <div className="disease-row-head">
-            <span className="disease-name">{t(`disease_${r.disease}`, { defaultValue: r.disease })}</span>
-            <span
-              className="disease-score-badge"
-              style={{ background: `${BAND_COLOR[r.band] || 'var(--ink-muted)'}22`, color: BAND_COLOR[r.band] || 'var(--ink-muted)' }}
-            >
-              {r.score == null ? 'No score' : `${r.score}/100`}
-            </span>
-          </div>
+            <div className="disease-row-head">
+              <span className="disease-name">{t(`disease_${r.disease}`, { defaultValue: r.disease })}</span>
+              <span
+                className="disease-score-badge"
+                style={{ background: `${BAND_COLOR[r.band] || 'var(--ink-muted)'}22`, color: BAND_COLOR[r.band] || 'var(--ink-muted)' }}
+              >
+                {r.score == null ? 'No score' : `${r.score}/100`}
+              </span>
+            </div>
           </button>
           <p className="settings-note">
             {t('risk_band_label', { band: t(`risk_band_${r.band}`, { defaultValue: r.band || 'not available' }) })}

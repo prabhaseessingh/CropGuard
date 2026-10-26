@@ -25,6 +25,38 @@ test('all configured locales provide every English translation', () => {
   }
 });
 
+test('online AI and farm-guidance UI is translated in every supported locale', () => {
+  const keys = [
+    'online_ai_consent',
+    'online_ai_privacy',
+    'analysis_online',
+    'online_result_notice',
+    'online_fallback_notice',
+    'result_source_online',
+    'result_source_offline',
+    'probability_estimate',
+    'ai_guide_title',
+    'ai_guide_intro',
+    'ai_guide_consent',
+    'ai_guide_safety',
+    'ai_guide_generate',
+    'ai_guide_generating',
+    'ai_guide_offline',
+    'ai_guide_no_history',
+    'ai_guide_error',
+  ];
+  const english = resources.en.translation;
+
+  for (const { code } of SUPPORTED_LANGUAGES) {
+    for (const key of keys) {
+      assert.ok(resources[code].translation[key], `${code} is missing ${key}`);
+      if (code !== 'en') {
+        assert.notEqual(resources[code].translation[key], english[key], `${code} has untranslated ${key}`);
+      }
+    }
+  }
+});
+
 test('demo recovery and treatment labels are translated for every locale', () => {
   const translatedKeys = [
     'crop_rice',
@@ -131,5 +163,17 @@ test('every supported locale has a rice guide covering the same disease set', ()
         assert.ok(guide.includes(heading), `English guide should include ${heading}`);
       }
     }
+  }
+});
+
+test('every ONNX output class has a translated result label in all five locales', () => {
+  const configPath = path.resolve(sourceRoot, '..', 'efficient_net_model', 'model_config.json');
+  const modelClasses = JSON.parse(readFileSync(configPath, 'utf8')).all_classes;
+
+  for (const { code } of SUPPORTED_LANGUAGES) {
+    const missingKeys = modelClasses.filter(
+      (className) => !resources[code].translation[`disease_${className}`],
+    );
+    assert.deepEqual(missingKeys, [], `${code} is missing ONNX class translations`);
   }
 });

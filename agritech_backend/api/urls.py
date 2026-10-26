@@ -13,6 +13,8 @@ from .views import (
     DiseaseOutbreakView,
     ResidueCalculatorView,
     ResidueCropsView,
+    OnlineDiseasePredictionView,
+    FarmerGuidanceView,
 )
 
 router = DefaultRouter()
@@ -28,6 +30,8 @@ from .auth_views import RequestOTPView, VerifyOTPView
 
 urlpatterns = router.urls + [
     path("predict/", PredictView.as_view()),
+    path("ai/disease-prediction/", OnlineDiseasePredictionView.as_view(), name="ai_disease_prediction"),
+    path("ai/farmer-guidance/", FarmerGuidanceView.as_view(), name="ai_farmer_guidance"),
     path("auth/request-otp/", RequestOTPView.as_view(), name="request_otp"),
     path("auth/verify-otp/", VerifyOTPView.as_view(), name="verify_otp"),
     path("outbreaks/", DiseaseOutbreakView.as_view(), name="outbreaks"),

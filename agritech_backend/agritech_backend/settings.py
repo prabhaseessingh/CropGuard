@@ -17,6 +17,7 @@ from datetime import timedelta
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
 
 # Quick-start development settings - unsuitable for production
@@ -190,6 +191,9 @@ OTP_SMS_PROVIDER = os.environ.get("OTP_SMS_PROVIDER", "disabled")
 TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "")
+GOOGLE_AI_API_KEY = os.environ.get("GOOGLE_AI_API_KEY", "")
+GOOGLE_AI_MODEL = os.environ.get("GOOGLE_AI_MODEL", "gemini-2.5-flash")
+AI_REQUEST_TIMEOUT_SECONDS = int(os.environ.get("AI_REQUEST_TIMEOUT_SECONDS", "25"))
 AUTH_COOKIE_SECURE = not DEBUG
 AUTH_COOKIE_SAMESITE = os.environ.get("AUTH_COOKIE_SAMESITE", "Lax")
 
@@ -204,6 +208,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "otp_request": "20/hour",
         "otp_verify": "30/hour",
+        "ai_requests": "10/hour",
     },
 }
 

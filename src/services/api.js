@@ -43,3 +43,19 @@ export async function submitPredictionFeedback(predictionId, wasCorrect) {
     body: JSON.stringify({ was_correct: wasCorrect }),
   });
 }
+
+export async function requestOnlineDiseasePrediction(images, language) {
+  return api('/ai/disease-prediction/', {
+    method: 'POST',
+    body: JSON.stringify({ images, language }),
+    signal: AbortSignal.timeout(30000),
+  });
+}
+
+export async function requestFarmerGuidance(readings, language) {
+  return api('/ai/farmer-guidance/', {
+    method: 'POST',
+    body: JSON.stringify({ readings, language }),
+    signal: AbortSignal.timeout(30000),
+  });
+}

@@ -100,6 +100,12 @@ function Result({ mode }) {
           <div className="card">
             <div className="card-label">{t('analysis_not_confident_title')}</div>
             <p style={{ marginTop: '0.6rem', color: 'var(--ink-muted)' }}>{t('analysis_not_confident_body')}</p>
+            {prediction.onlineFallback && (
+              <p className="settings-note">{t('online_fallback_notice')}</p>
+            )}
+            {prediction.source === 'online_llm' && (
+              <p className="settings-note">{t('online_result_notice')}</p>
+            )}
           </div>
           <Link to="/camera" className="btn btn-primary" style={{ textDecoration: 'none', marginTop: '1rem' }}>
             {t('scan_again')}
@@ -188,13 +194,28 @@ function Result({ mode }) {
         <div className="quality-warning" role="note">{t('presentation_result_help')}</div>
       )}
 
+      {prediction.source === 'online_llm' && (
+        <div className="quality-warning" role="note">
+          {t('online_result_notice')}
+        </div>
+      )}
+      {prediction.onlineFallback && (
+        <div className="quality-warning" role="status">
+          {t('online_fallback_notice')}
+        </div>
+      )}
+
       <div className="card">
-        <div className="card-label">{t('detected_disease')}</div>
+        <div className="card-label">
+          {t('detected_disease')}
+          {prediction.source === 'online_llm' && ` · ${t('result_source_online')}`}
+          {prediction.source === 'offline_onnx' && ` · ${t('result_source_offline')}`}
+        </div>
         <h2 style={{ color: 'var(--vine)', margin: '0.3rem 0' }}>
           {t(`disease_${prediction.diseaseLabel}`, { defaultValue: prediction.diseaseLabel })}
         </h2>
         <p className="result-confidence">
-          {t('confidence')}: {prediction.confidence}%
+          {t(prediction.source === 'online_llm' ? 'probability_estimate' : 'confidence')}: {prediction.confidence}%
         </p>
         <Link
           to="/camera"
