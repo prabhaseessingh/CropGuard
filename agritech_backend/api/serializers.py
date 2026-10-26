@@ -75,3 +75,32 @@ class PredictSerializer(serializers.Serializer):
         if image.size > 8 * 1024 * 1024:
             raise serializers.ValidationError("Image must be 8 MB or smaller.")
         return image
+
+
+class OnlineDiseasePredictionSerializer(serializers.Serializer):
+    language = serializers.ChoiceField(choices=("en", "hi", "pa", "bn", "ta"))
+    images = serializers.ListField(
+        child=serializers.CharField(max_length=2_000_000),
+        min_length=1,
+        max_length=3,
+    )
+
+    def validate_images(self, images):
+        if sum(len(image) for image in images) > 4_000_000:
+            raise serializers.ValidationError("Combined image data must be 4 MB or smaller.")
+        return images
+
+
+class FarmReadingSerializer(serializers.Serializer):
+    timestamp = serializers.DateTimeField()
+    temperature = serializers.FloatField(required=False, allow_null=True, min_value=-40, max_value=70)
+    humidity = serializers.FloatField(required=False, allow_null=True, min_value=0, max_value=100)
+    soil_moisture = serializers.FloatField(required=False, allow_null=True, min_value=0, max_value=4095)
+    rain_raw = serializers.FloatField(required=False, allow_null=True, min_value=0, max_value=4095)
+    leaf_wet_raw = serializers.FloatField(required=False, allow_null=True, min_value=0, max_value=4095)
+    flow_lpm = serializers.FloatField(required=False, allow_null=True, min_value=0, max_value=1000)
+
+
+class FarmerGuidanceSerializer(serializers.Serializer):
+    language = serializers.ChoiceField(choices=("en", "hi", "pa", "bn", "ta"))
+    readings = FarmReadingSerializer(many=True, allow_empty=False, max_length=30)

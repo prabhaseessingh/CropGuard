@@ -90,12 +90,35 @@ sensor readings.
 
 <pre>
 POST /api/predict/
+POST /api/ai/disease-prediction/
 </pre>
 
 <p>
-The frontend sends the captured leaf image to this endpoint.
-The current endpoint accepts the image and processes the request;
-actual ML model inference will be connected separately.
+The existing on-device ONNX model remains available offline. The online AI
+endpoint accepts up to three JPEG data URLs and returns a validated
+probability vector for the configured rice classes. It is authenticated and
+rate-limited. The frontend sends photos only after the farmer opts in.
+</p>
+
+<h3>Farmer Guidance</h3>
+
+<pre>
+POST /api/ai/farmer-guidance/
+</pre>
+
+<p>
+Accepts up to 30 recent sensor readings and one of the supported language
+codes (en, hi, pa, bn, ta), then returns a short localized suggestion and up
+to three actions. Sensor history is sent only after the farmer opts in; the
+existing local guide remains available without internet.
+</p>
+
+<p>
+Both online AI endpoints require a Google AI key configured as
+<code>GOOGLE_AI_API_KEY</code> in the backend host's secret manager. Set
+<code>GOOGLE_AI_MODEL</code> to select the provider model. Never put this key
+in a frontend <code>VITE_*</code> variable. Without a key, the endpoints
+return service unavailable and the app uses its offline experience.
 </p>
 
 <h3>Risk Score</h3>
@@ -175,8 +198,8 @@ http://127.0.0.1:8000/
   <li>✅ Farm, Sensor and Reading APIs</li>
   <li>✅ JWT authentication</li>
   <li>✅ Risk Score APIs</li>
-  <li>✅ Image receiving through prediction API</li>
-  <li>⏳ ML model inference integration</li>
+  <li>✅ Opt-in Google AI inference and farm-history guidance endpoints</li>
+  <li>✅ On-device ONNX and local guide remain available offline</li>
   <li>⏳ Risk calculation module integration</li>
   <li>⏳ API documentation and staging deployment</li>
 </ul>

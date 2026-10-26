@@ -30,10 +30,20 @@ from .serializers import (
     DiseasePredictionSerializer,
     RiskScoreSerializer,
     PredictSerializer,
+    FarmerGuidanceSerializer,
+    OnlineDiseasePredictionSerializer,
 )
 
 
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.throttling import ScopedRateThrottle
+from .ai_services import (
+    AIProviderInvalidResponse,
+    AIProviderNotConfigured,
+    AIProviderUnavailable,
+    generate_farmer_guidance,
+    predict_rice_disease,
+)
 
 class FarmViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
@@ -146,6 +156,72 @@ class PredictView(views.APIView):
                 {"error": str(e)},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+
+class OnlineDiseasePredictionView(views.APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai_requests"
+
+    def post(self, request):
+        serializer = OnlineDiseasePredictionSerializer(data=request.data)
+        if not serializer.is_valid():
+            return response.Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            result = predict_rice_disease(serializer.validated_data["images"])
+        except ValueError as error:
+            return response.Response(
+                {"code": "invalid_image", "detail": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except AIProviderNotConfigured:
+            return response.Response(
+                {"code": "ai_not_configured"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except AIProviderUnavailable:
+            return response.Response(
+                {"code": "ai_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except AIProviderInvalidResponse:
+            return response.Response(
+                {"code": "ai_invalid_response"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return response.Response(result, status=status.HTTP_200_OK)
+
+
+class FarmerGuidanceView(views.APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai_requests"
+
+    def post(self, request):
+        serializer = FarmerGuidanceSerializer(data=request.data)
+        if not serializer.is_valid():
+            return response.Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            result = generate_farmer_guidance(
+                serializer.validated_data["readings"],
+                serializer.validated_data["language"],
+            )
+        except AIProviderNotConfigured:
+            return response.Response(
+                {"code": "ai_not_configured"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except AIProviderUnavailable:
+            return response.Response(
+                {"code": "ai_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except AIProviderInvalidResponse:
+            return response.Response(
+                {"code": "ai_invalid_response"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return response.Response(result, status=status.HTTP_200_OK)
         
 class RiskScoreViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]

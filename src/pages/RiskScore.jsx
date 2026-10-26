@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
@@ -98,9 +98,9 @@ function RiskScore() {
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
 
-  async function recalculateFromSensorHistory() {
+  const recalculateFromSensorHistory = useCallback(async () => {
     try {
-      const [savedRows, savedLocation] = await Promise.all([
+      const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
         getSensorDataHistory(),
         getPreference('riskWeatherLocation'),
         getPreference('riskStandingWater'),
@@ -138,7 +138,7 @@ function RiskScore() {
       setRiskScores([]);
       setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -436,7 +436,7 @@ function RiskScore() {
         <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
           Clear saved sensor test data
         </button>
-      </div>
+      </div>}
     </div>
   );
 }
