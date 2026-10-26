@@ -98,7 +98,7 @@ function RiskScore() {
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
 
-  const recalculateFromSensorHistory = useCallback(async () => {
+  async function recalculateFromSensorHistory() {
     try {
       const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
         getSensorDataHistory(),
@@ -144,7 +144,7 @@ function RiskScore() {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
     async function initialize() {
-      const [presentationMode, savedLocation] = await Promise.all([
+      const [, savedLocation] = await Promise.all([
         getPreference('presentationMode'),
         getPreference('riskWeatherLocation'),
       ]);
@@ -416,7 +416,7 @@ function RiskScore() {
         </div>
       ))}
 
-      {presentationMode === false && <div className="card" style={{ marginTop: '1rem' }}>
+      <div className="card" style={{ marginTop: '1rem' }}>
         <div className="card-label">{t('connect_sensor')}</div>
         <button className="btn btn-secondary" style={{ width: '100%', marginTop: '0.5rem' }} onClick={connectToNode}>
           <Icon name="sensor" size={19} /> {sensorConnected ? 'Stop sensor stream' : t('connect_sensor')}
