@@ -1,15 +1,12 @@
-import base64
-from django.core.files.base import ContentFile
-from rest_framework import views, response, status , viewsets
-from drf_spectacular.utils import extend_schema, OpenApiRequest
-from drf_spectacular.types import OpenApiTypes
+from rest_framework import views, response, status, viewsets
+from drf_spectacular.utils import extend_schema
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
 import io
 import os
 from django.conf import settings
-from risk_engine.tomato_risk_engine import Disease, SensorReading as TomatoSensorReading, calculate_all_risks, calculate_risk
+from risk_engine.crop_risk_engine import Disease, SensorReading as SensorReadingSample, calculate_all_risks, calculate_risk
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from datetime import timedelta
@@ -35,7 +32,7 @@ from .serializers import (
 )
 
 
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.throttling import ScopedRateThrottle
 from .ai_services import (
     AIProviderInvalidResponse,
@@ -159,7 +156,7 @@ class PredictView(views.APIView):
 
 
 class OnlineDiseasePredictionView(views.APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "ai_requests"
 
@@ -193,7 +190,7 @@ class OnlineDiseasePredictionView(views.APIView):
 
 
 class FarmerGuidanceView(views.APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "ai_requests"
 
@@ -238,7 +235,7 @@ class RiskScoreView(views.APIView):
 
         readings = SensorReading.objects.filter(sensor_node__farm_id=farm_id, recorded_at__gte=timezone.now() - timedelta(days=7)).order_by("recorded_at")
         samples = [
-            TomatoSensorReading(timestamp=row.recorded_at, temp_c=row.temperature, humidity_pct=row.humidity, rainfall_mm=row.rainfall_mm, soil_moisture_pct=row.soil_moisture or 0)
+            SensorReadingSample(timestamp=row.recorded_at, temp_c=row.temperature, humidity_pct=row.humidity, rainfall_mm=row.rainfall_mm, soil_moisture_pct=row.soil_moisture or 0)
             for row in readings if row.temperature is not None and row.humidity is not None
         ]
         if not samples:
@@ -253,7 +250,7 @@ class RiskScoreView(views.APIView):
             result = calculate_risk(Disease(disease), samples)
         except ValueError:
             return response.Response(
-                {"error": "Unknown tomato disease risk type."},
+                {"error": "Unknown rice disease risk type."},
                 status=status.HTTP_400_BAD_REQUEST
             )
         return response.Response({

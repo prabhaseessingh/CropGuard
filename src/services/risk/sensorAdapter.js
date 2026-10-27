@@ -115,10 +115,10 @@ export function sensorFeatures(rows, now = Date.now()) {
   const compostTempMissing = recent.filter((r) => r.compostTempMissing).length;
 
   if (rtcBad) notes.push(`RTC invalid on ${rtcBad} rows (e.g. year 2000): phone receive time used - set the RTC`);
-  if (airTempMissing) notes.push(`Air temperature missing (ESP32 sent nan or no value) on ${airTempMissing} recent rows`);
-  if (airRhMissing) notes.push(`Air humidity missing (ESP32 sent nan or no value) on ${airRhMissing} recent rows`);
-  if (soilTempMissing) notes.push(`Field soil temperature missing (ESP32 sent nan or no value) on ${soilTempMissing} recent rows`);
-  if (compostTempMissing) notes.push(`Compost/soil temperature missing (ESP32 sent nan or no value) on ${compostTempMissing} recent rows`);
+  if (airTempMissing) notes.push(`Air temperature missing (sensor hardware sent nan or no value) on ${airTempMissing} recent rows`);
+  if (airRhMissing) notes.push(`Air humidity missing (sensor hardware sent nan or no value) on ${airRhMissing} recent rows`);
+  if (soilTempMissing) notes.push(`Field soil temperature missing (sensor hardware sent nan or no value) on ${soilTempMissing} recent rows`);
+  if (compostTempMissing) notes.push(`Compost/soil temperature missing (sensor hardware sent nan or no value) on ${compostTempMissing} recent rows`);
   if (airTempBad) notes.push(`Air temperature invalid on ${airTempBad} recent rows (outside ${airTempRange[0]} to ${airTempRange[1]} C or sensor returned an error)`);
   if (airRhBad) notes.push(`Air humidity invalid on ${airRhBad} recent rows (outside 0 to 100%)`);
   if (soilBad) notes.push(`soil temp 1 invalid on ${soilBad} rows (-127/85 = probe not connected?)`);

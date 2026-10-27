@@ -44,16 +44,20 @@ function parseGuide(markdown) {
   let paragraph = [];
   let list = [];
   let inWarning = false;
+  let inIgnoredSection = false;
 
   const flushParagraph = () => {
     if (paragraph.length && current) {
-      current.paragraphs.push(cleanMarkdown(paragraph.join(' ')));
+      const text = cleanMarkdown(paragraph.join(' '));
+      if (!/research report|adapted from|\.pdf\)|docs\//i.test(text)) {
+        current.paragraphs.push(text);
+      }
       paragraph = [];
     }
   };
   const flushList = () => {
     if (list.length && current) {
-      current.actions.push(...list.map(cleanMarkdown));
+      current.actions.push(...list.map(cleanMarkdown).filter((item) => !/research report|adapted from|\.pdf\)|docs\//i.test(item)));
       list = [];
     }
   };
@@ -69,7 +73,16 @@ function parseGuide(markdown) {
       guide.title = cleanMarkdown(line.slice(2));
       return;
     }
-    if (line.startsWith('### ')) return;
+    if (line.startsWith('###')) {
+      inIgnoredSection = true;
+      return;
+    }
+    if (line.startsWith('## ') || line.startsWith('# ')) {
+      inIgnoredSection = false;
+    }
+    if (inIgnoredSection) return;
+    if (/research report|adapted from|\.pdf\)|docs\//i.test(line)) return;
+
     if (line.startsWith('> ')) {
       guide.warning += `${guide.warning ? ' ' : ''}${cleanMarkdown(line.slice(2))}`;
       inWarning = true;
@@ -102,12 +115,14 @@ function parseGuide(markdown) {
 }
 
 export function getDiseaseGuide(language) {
-  return parseGuide(sourceByLanguage[language] || sourceByLanguage.en);
+  const code = language?.split('-')[0]?.toLowerCase();
+  return parseGuide(sourceByLanguage[code] || sourceByLanguage[language] || sourceByLanguage.en);
 }
 
 export function getDiseaseTreatment(language, diseaseLabel) {
+  const code = language?.split('-')[0]?.toLowerCase();
   const sectionIndex = diseaseSectionIndex[diseaseLabel];
   if (sectionIndex == null) return '';
-  const section = getDiseaseGuide(language).sections[sectionIndex];
+  const section = getDiseaseGuide(code).sections[sectionIndex];
   return section?.actions.at(-1) || '';
 }

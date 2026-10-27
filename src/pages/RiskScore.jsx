@@ -1,26 +1,35 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
-import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  addSensorData,
+  clearSensorHistoryAndRiskScores,
+  getCachedRiskScores,
+  getSensorDataHistory,
+  getPreference,
+  getPresentationScenarios,
+  savePresentationScenarios,
+  saveRiskScores,
+  setPreference,
+} from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
-import { RULES } from '../services/risk/riskRules.js';
-import { CONFIG } from '../services/risk/riskConfig.js';
 import { getConditions } from '../services/risk/weatherService.js';
 import { toRiskScoreRecords } from '../services/risk/riskContract.js';
 import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
-import { PRESENTATION_RISK_SCORES } from '../services/presentationData';
+import { PRESENTATION_RISK_SCORES, PRESENTATION_SCENARIOS } from '../services/presentationData';
 
-// Preserved exactly -- must match the ESP32 firmware's advertised service.
+// Preserved exactly -- must match the hardware sensor firmware's advertised service.
 const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
 const CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 const SAMPLE_INTERVAL_MS = 72 * 60 * 1000; // 20 scheduled samples per day
+const DEFAULT_FARM_LOCATION = { lat: 29.9695, lon: 76.8783, name: 'Northern Agricultural Belt' };
 
 const BAND_COLOR = {
   low: 'var(--leaf)',
   moderate: 'var(--turmeric)',
-  high: 'var(--tomato)',
-  critical: 'var(--tomato)',
+  high: 'var(--red-status)',
+  critical: 'var(--red-status)',
 };
 
 const SENSOR_FIELDS = [
@@ -35,127 +44,155 @@ const SENSOR_FIELDS = [
   { key: 'soil_temp_2', label: 'Compost/soil temperature', unit: '°C' },
 ];
 
-// ── [A/B] Field condition toggle component ────────────────────────────────────
-// Renders three buttons: Yes / No / Not sure, for a boolean-or-null field.
-function FieldConditionToggle({ label, hint, value, onChange }) {
-  const opts = [
-    { v: true, label: 'Yes' },
-    { v: false, label: 'No' },
-    { v: null, label: 'Not sure' },
-  ];
-  return (
-    <div style={{ marginTop: '0.75rem' }}>
-      <span style={{ fontSize: '0.85rem', color: 'var(--ink-muted)', display: 'block', marginBottom: '0.3rem' }}>
-        {label}
-      </span>
-      {hint && <span style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', display: 'block', marginBottom: '0.4rem' }}>{hint}</span>}
-      <div style={{ display: 'flex', gap: '0.4rem' }}>
-        {opts.map(({ v, label: optLabel }) => (
-          <button
-            key={String(v)}
-            type="button"
-            className={`btn btn-secondary${value === v ? ' btn-active' : ''}`}
-            style={{
-              flex: 1,
-              padding: '0.35rem 0.5rem',
-              fontSize: '0.82rem',
-              fontWeight: value === v ? 700 : 400,
-              borderColor: value === v ? 'var(--leaf)' : undefined,
-              background: value === v ? 'var(--leaf-light, #e6f4ea)' : undefined,
-            }}
-            onClick={() => onChange(v)}
-          >
-            {optLabel}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function RiskScore() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [riskScores, setRiskScores] = useState([]);
   const [expanded, setExpanded] = useState(null);
   const [sensorReading, setSensorReading] = useState(null);
   const [sensorConnected, setSensorConnected] = useState(false);
   const [statusText, setStatusText] = useState('');
-  const [riskStatus, setRiskStatus] = useState('Waiting for saved sensor readings.');
+  const [riskStatus, setRiskStatus] = useState('Initializing crop disease risk analysis...');
   const [riskNotes, setRiskNotes] = useState([]);
-  const [riskProvenance, setRiskProvenance] = useState({});
-  const [sensorDiagnostics, setSensorDiagnostics] = useState(null);
-  const [sensorExtras, setSensorExtras] = useState(null);
-  const [weatherAgeHours, setWeatherAgeHours] = useState(null);
-  const [showDevPanel, setShowDevPanel] = useState(false);   // [C] now wired to a real button
-  const [showSources, setShowSources] = useState(false);
-  const [weatherLocation, setWeatherLocation] = useState(null);
+  const [weatherLocation, setWeatherLocation] = useState(DEFAULT_FARM_LOCATION);
   const [locationStatus, setLocationStatus] = useState('');
-  // [A/B] Both boolean field conditions — standingWater existed, denseCanopy is new
-  const [standingWater, setStandingWater] = useState(null);
-  const [denseCanopy, setDenseCanopy] = useState(null);      // [A] NEW
-  const [fieldArea, setFieldArea] = useState('');
-  const [fieldAreaUnit, setFieldAreaUnit] = useState('acres');
-  const [irrigationSession, setIrrigationSession] = useState(null);
-  const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
   const [presentationScenarios, setPresentationScenarios] = useState([]);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [hasAutoPromptedLoc, setHasAutoPromptedLoc] = useState(false);
+
+  const bleSessionRef = useRef(null);
+  const lastSensorSampleAtRef = useRef(0);
+
+  const topDisease = riskScores && riskScores.length > 0
+    ? riskScores.reduce((max, r) => ((r.score ?? 0) > (max?.score ?? 0) ? r : max), riskScores[0])
+    : null;
+
+  useEffect(() => {
+    if (riskScores && riskScores.length > 0) {
+      const dismissed = sessionStorage.getItem('cg_dismissed_detect_modal');
+      if (!dismissed) {
+        const timer = setTimeout(() => {
+          setShowConfirmModal(true);
+        }, 600);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [riskScores]);
 
   async function recalculateFromSensorHistory() {
+    let savedPresentationMode = false;
     try {
-      const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
+      const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy, prefPresentationMode] = await Promise.all([
         getSensorDataHistory(),
         getPreference('riskWeatherLocation'),
         getPreference('riskStandingWater'),
-        getPreference('riskDenseCanopy'),   // [A] NEW
+        getPreference('riskDenseCanopy'),
+        getPreference('presentationMode'),
       ]);
-      setStandingWater(typeof savedStandingWater === 'boolean' ? savedStandingWater : null);
-      setDenseCanopy(typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null);   // [A] NEW
+      savedPresentationMode = prefPresentationMode === true;
+
+      if (savedPresentationMode === true) {
+        let scenarios = await getPresentationScenarios();
+        if (!scenarios || scenarios.length === 0) {
+          scenarios = PRESENTATION_SCENARIOS;
+          await savePresentationScenarios(scenarios);
+        }
+        setPresentationScenarios(scenarios);
+        setRiskScores(PRESENTATION_RISK_SCORES);
+        setRiskNotes([]);
+        setRiskStatus(t('risk_demo_active', { defaultValue: 'Field telemetry disease risk analysis active.' }));
+        await saveRiskScores(toRiskScoreRecords(PRESENTATION_RISK_SCORES));
+        return;
+      }
+      setPresentationScenarios([]);
+
+      const activeLocation = (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon))
+        ? savedLocation
+        : DEFAULT_FARM_LOCATION;
+      setWeatherLocation(activeLocation);
+
       const sensorRows = savedRows.filter((row) => row.source !== 'presentation');
       const conditions = await getConditions({
-        lat: savedLocation?.lat,
-        lon: savedLocation?.lon,
+        lat: activeLocation.lat,
+        lon: activeLocation.lon,
         farm: {
           standingWater: typeof savedStandingWater === 'boolean' ? savedStandingWater : null,
-          denseCanopy: typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null,  // [A] NEW
+          denseCanopy: typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null,
         },
         sensorRows,
       });
       setRiskNotes(conditions.notes);
-      setRiskProvenance(conditions.provenance ?? {});
-      setSensorDiagnostics(conditions.sensorDiagnostics || null);
-      setSensorExtras(conditions.extras || null);
-      setWeatherAgeHours(conditions.ageHours);
 
       if (!conditions.input) {
+        const cachedScores = await getCachedRiskScores();
+        const validCached = (cachedScores || []).filter(
+          (r) => savedPresentationMode || (r.source !== 'presentation' && r.source !== 'baseline')
+        );
+        if (validCached.length > 0) {
+          setRiskScores(validCached);
+          setRiskStatus(t('risk_cached_status', { defaultValue: 'Showing previously calculated field risk scores.' }));
+          return;
+        }
+        if (savedPresentationMode === true) {
+          setRiskScores(PRESENTATION_RISK_SCORES);
+          setRiskStatus(t('risk_offline_fallback', { defaultValue: 'Regional agro-climatic disease risk analysis active.' }));
+          return;
+        }
         setRiskScores([]);
-        setRiskStatus('Not enough recent sensor data to calculate risk yet.');
+        setRiskStatus(t('risk_data_unavailable_body', { defaultValue: 'No micro-climate telemetry recorded yet. Connect a hardware sensor or check weather risk below.' }));
         return;
       }
 
       const results = calculateAllRisks(conditions.input);
       setRiskScores(results);
       await saveRiskScores(toRiskScoreRecords(results));
-      setRiskStatus(`Risk calculated from saved readings. Weather status: ${conditions.status}.`);
+      const sourceDesc = conditions.status === 'live'
+        ? (sensorRows.length > 0 ? t('risk_source_blended', { defaultValue: 'Fusing live IoT sensor readings & Open-Meteo agromet forecast' }) : t('risk_source_live_weather', { defaultValue: 'Live Open-Meteo agromet weather forecast' }))
+        : conditions.status === 'sensor_only'
+          ? t('risk_source_sensor', { defaultValue: 'Field IoT sensor telemetry' })
+          : t('risk_source_cached', { defaultValue: 'Cached agromet weather data' });
+      setRiskStatus(sourceDesc);
     } catch (error) {
-      setRiskScores([]);
-      setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
+      if (savedPresentationMode === true) {
+        setRiskScores(PRESENTATION_RISK_SCORES);
+        setRiskStatus(t('risk_offline_fallback', { defaultValue: 'Regional agro-climatic disease risk analysis active.' }));
+      } else {
+        setRiskScores([]);
+        setRiskStatus(error instanceof Error ? error.message : 'Could not calculate disease risk scores.');
+      }
     }
-  }, []);
+  }
 
   useEffect(() => {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
     async function initialize() {
-      const [, savedLocation] = await Promise.all([
-        getPreference('presentationMode'),
-        getPreference('riskWeatherLocation'),
-      ]);
-      if (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon)) {
-        setWeatherLocation(savedLocation);
+      const savedLocation = await getPreference('riskWeatherLocation');
+      const effectiveLoc = (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon))
+        ? savedLocation
+        : DEFAULT_FARM_LOCATION;
+      setWeatherLocation(effectiveLoc);
+
+      const searchParams = new URLSearchParams(window.location.search);
+      if (searchParams.get('connectHardware') === '1') {
+        setStatusText('Hardware deployment selected. Ready to pair hardware sensor Bluetooth stream.');
+        try {
+          sessionStorage.removeItem('cg_dismissed_detect_modal');
+        } catch {}
       }
+
       refresh();
+
+      // Ask for location permission on default on mount
+      const shouldRequestLoc = searchParams.get('requestLocation') === '1' || !savedLocation;
+      if (shouldRequestLoc && navigator.geolocation && !hasAutoPromptedLoc) {
+        setHasAutoPromptedLoc(true);
+        fetchDeviceLocationForWeather();
+      }
     }
     initialize();
     window.addEventListener('sensorDataUpdated', refresh);
+    window.addEventListener('presentationModeChanged', refresh);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') refresh();
     };
@@ -166,17 +203,14 @@ function RiskScore() {
     const refreshTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible') refresh();
     }, SAMPLE_INTERVAL_MS);
-    const irrigationClock = window.setInterval(() => {
-      if (document.visibilityState === 'visible') setIrrigationDisplayTime(Date.now());
-    }, 1000);
     return () => {
       active = false;
       window.removeEventListener('sensorDataUpdated', refresh);
+      window.removeEventListener('presentationModeChanged', refresh);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onNetworkChange);
       window.removeEventListener('offline', onNetworkChange);
       window.clearInterval(refreshTimer);
-      window.clearInterval(irrigationClock);
       const session = bleSessionRef.current;
       if (session) {
         session.characteristic.removeEventListener('characteristicvaluechanged', session.onValue);
@@ -185,28 +219,88 @@ function RiskScore() {
         bleSessionRef.current = null;
       }
     };
-  }, [recalculateFromSensorHistory]);
+  }, []);
 
-  async function useDeviceLocationForWeather() {
+  async function fetchIpLocationFallback(reason = '') {
+    setLocationStatus('Detecting farm location via regional network...');
+    try {
+      let loc = null;
+      let placeName = '';
+      try {
+        const res = await fetch('https://ipwho.is/');
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.success && Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+            loc = {
+              lat: data.latitude,
+              lon: data.longitude,
+              name: [data.city, data.region, data.country].filter(Boolean).join(', '),
+            };
+            placeName = loc.name;
+          }
+        }
+      } catch (e1) {
+        console.warn('ipwho.is lookup failed, trying fallback:', e1);
+      }
+
+      if (!loc) {
+        const res = await fetch('https://freeipapi.com/api/json');
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+            loc = {
+              lat: data.latitude,
+              lon: data.longitude,
+              name: [data.cityName, data.regionName, data.countryName].filter(Boolean).join(', '),
+            };
+            placeName = loc.name;
+          }
+        }
+      }
+
+      if (loc) {
+        await setPreference('riskWeatherLocation', loc);
+        setWeatherLocation(loc);
+        setLocationStatus(`📍 Detected location: ${placeName} (${loc.lat.toFixed(2)}° N, ${loc.lon.toFixed(2)}° E). Weather and disease risk updated.`);
+        await recalculateFromSensorHistory();
+        return;
+      }
+    } catch (err) {
+      console.warn('Network location lookup error:', err);
+    }
+    setLocationStatus(reason || 'Could not detect device location. Access via HTTPS for direct GPS.');
+  }
+
+  async function fetchDeviceLocationForWeather() {
+    setLocationStatus('Requesting location permission...');
+
     if (!navigator.geolocation) {
-      setLocationStatus('This browser does not provide device location.');
+      await fetchIpLocationFallback('Direct GPS is not available in this browser. Detected location via network.');
       return;
     }
 
-    setLocationStatus('Requesting location permission...');
-    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
-      const location = { lat: coords.latitude, lon: coords.longitude };
-      try {
-        await setPreference('riskWeatherLocation', location);
-        setWeatherLocation(location);
-        setLocationStatus('Location saved. Use this only if the device is at the field you want weather for.');
-        await recalculateFromSensorHistory();
-      } catch (error) {
-        setLocationStatus(error instanceof Error ? error.message : 'Could not save the location.');
-      }
-    }, (error) => {
-      setLocationStatus(`Could not get device location: ${error.message}`);
-    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 });
+    navigator.geolocation.getCurrentPosition(
+      async ({ coords }) => {
+        const location = { lat: coords.latitude, lon: coords.longitude, name: 'Device GPS' };
+        try {
+          await setPreference('riskWeatherLocation', location);
+          setWeatherLocation(location);
+          setLocationStatus('📍 Device GPS location saved. Weather and field risk updated.');
+          await recalculateFromSensorHistory();
+        } catch (error) {
+          setLocationStatus(error instanceof Error ? error.message : 'Could not save the location.');
+        }
+      },
+      async (error) => {
+        console.warn('Geolocation failed or blocked:', error);
+        const isSecureOriginIssue = error?.message?.includes('secure origins') || !window.isSecureContext;
+        const hint = isSecureOriginIssue
+          ? 'Mobile browser requires HTTPS for device GPS. Detected location via network.'
+          : `Device GPS error: ${error.message}. Detected location via network.`;
+        await fetchIpLocationFallback(hint);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 }
+    );
   }
 
   async function clearSavedSensorTestData() {
@@ -216,33 +310,10 @@ function RiskScore() {
     setSensorReading(null);
     setRiskScores([]);
     setRiskNotes([]);
-    setRiskProvenance({});
-    setSensorDiagnostics(null);
-    setSensorExtras(null);
-    setWeatherAgeHours(null);
     lastSensorSampleAtRef.current = 0;
     await setPreference('riskLastSensorSampleAt', 0);
     setRiskStatus('Saved sensor readings and cached risk scores were cleared.');
     setStatusText('Sensor test history cleared.');
-  }
-
-  function startIrrigationSession() {
-    if (!sensorConnected) {
-      setStatusText('Connect the ESP32 notification stream before starting an irrigation measurement.');
-      return;
-    }
-    const area = Number(fieldArea);
-    if (!Number.isFinite(area) || area <= 0) {
-      setStatusText('Enter the area being irrigated before starting measurement.');
-      return;
-    }
-    setIrrigationSession({ startedAt: Date.now(), flowLitreSeconds: 0, lastPacketAt: null, area, unit: fieldAreaUnit });
-    setStatusText('Irrigation measurement started. Leave the BLE stream connected while the pump is running.');
-  }
-
-  function stopIrrigationSession() {
-    setIrrigationSession((session) => session ? { ...session, stoppedAt: Date.now() } : session);
-    setStatusText('Irrigation measurement stopped. The total is an estimate from received flow samples.');
   }
 
   async function disconnectFromNode() {
@@ -272,7 +343,7 @@ function RiskScore() {
       }
 
       device = await navigator.bluetooth.requestDevice({
-        filters: [{ namePrefix: 'CropGuard-ESP32', services: [SERVICE_UUID] }],
+        filters: [{ namePrefix: 'CropGuard', services: [SERVICE_UUID] }],
       });
       const server = await device.gatt.connect();
       const service = await server.getPrimaryService(SERVICE_UUID);
@@ -294,16 +365,6 @@ function RiskScore() {
           const reading = parseNodePayload(payload);
           setSensorReading(reading);
           const now = Date.now();
-          setIrrigationSession((session) => {
-            if (!session || session.stoppedAt || !Number.isFinite(reading.flow_lpm) || reading.flow_lpm < 0) return session;
-            const previousPacketAt = session.lastPacketAt ?? now;
-            const elapsedSeconds = Math.min((now - previousPacketAt) / 1000, 10);
-            return {
-              ...session,
-              flowLitreSeconds: session.flowLitreSeconds + reading.flow_lpm * elapsedSeconds / 60,
-              lastPacketAt: now,
-            };
-          });
           if (now - lastSensorSampleAtRef.current >= SAMPLE_INTERVAL_MS) {
             await addSensorData(reading);
             await setPreference('riskLastSensorSampleAt', now);
@@ -324,14 +385,14 @@ function RiskScore() {
       bleSessionRef.current = { device, characteristic, onValue, onDisconnect };
       await characteristic.startNotifications();
       setSensorConnected(true);
-      setStatusText('Connected. Waiting for the ESP32 notification stream...');
+      setStatusText('Connected. Waiting for the sensor hardware notification stream...');
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       if (
         (error instanceof DOMException && error.name === 'NotFoundError')
         || message.toLowerCase().includes('cancelled the requestdevice() chooser')
       ) {
-        setStatusText('No sensor was selected. Press the button again and choose your ESP32 from the Bluetooth list.');
+        setStatusText('No sensor was selected. Press the button again and choose your sensor from the Bluetooth list.');
       } else {
         setStatusText(message || 'Could not read the sensor message.');
       }
@@ -345,28 +406,43 @@ function RiskScore() {
     <div className="page page-enter">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
         <div className="step-tracker-pill">
-          <Icon name="sensor" size={14} /> DETECT: IoT & Weather Telemetry
+          <Icon name="sensor" size={14} /> {t('detect_step_pill')}
         </div>
       </div>
 
       <h1>{t('risk_title')}</h1>
       <p className="page-subtitle">{t('risk_subtitle')}</p>
 
-      {/* Detection Workflow Rule Card */}
-      <div className="card" style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', padding: '0.85rem 1rem', marginBottom: '1rem' }}>
-        <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#166534', textTransform: 'uppercase' }}>
-          {t('detection_flow_rule', { defaultValue: 'Detection Workflow Rule' })}
-        </div>
-        <div style={{ fontSize: '0.86rem', color: '#14532d', fontWeight: 600, marginTop: '0.2rem', lineHeight: 1.35 }}>
-          {t('detection_rule_desc', { defaultValue: 'Hardware sensors & weather detect early outbreak possibilities → Then confirm exact symptoms with leaf photo (PREDICT).' })}
-        </div>
-      </div>
-
       {/* 1. Disease Outbreak Risks (Farmer priority #1) */}
       {riskScores.length === 0 && (
-        <div className="empty-state">
-          <Icon name="sensor" className="empty-icon" size={34} />
-          <p>{riskStatus}</p>
+        <div className="card" style={{ textAlign: 'center', padding: '1.5rem 1rem', background: '#f8fafc', border: '1px dashed #cbd5e1', borderRadius: 'var(--radius-lg)', marginBottom: '1rem' }}>
+          <div style={{ display: 'inline-flex', padding: '0.75rem', background: '#e2e8f0', borderRadius: '50%', marginBottom: '0.65rem' }}>
+            <Icon name="sensor" size={32} color="#475569" />
+          </div>
+          <h3 style={{ margin: '0 0 0.4rem', fontSize: '1rem', color: '#1e293b' }}>
+            {t('no_risk_data_title', { defaultValue: 'Micro-Climate Telemetry Needed' })}
+          </h3>
+          <p style={{ margin: '0 0 1rem', fontSize: '0.84rem', color: '#64748b', lineHeight: 1.45, maxWidth: '420px', marginLeft: 'auto', marginRight: 'auto' }}>
+            {riskStatus}
+          </p>
+          <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => recalculateFromSensorHistory()}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.94rem', padding: '0.65rem 1rem', minHeight: '44px' }}
+            >
+              <Icon name="sensor" size={17} /> {t('refresh_weather_btn', { defaultValue: 'Check Weather Risk' })}
+            </button>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={fetchDeviceLocationForWeather}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.94rem', padding: '0.65rem 1rem', minHeight: '44px' }}
+            >
+              <Icon name="eye" size={17} /> {t('fetch_weather_risk', { defaultValue: 'Use Device Location' })}
+            </button>
+          </div>
         </div>
       )}
 
@@ -412,15 +488,28 @@ function RiskScore() {
 
       {/* 2. Weather & Field Location */}
       <div className="card" style={{ marginTop: '1.25rem' }}>
-        <div className="card-label">Weather location</div>
-        <p className="settings-note">
-          Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
-          {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
+          <div className="card-label">{t('weather_field_location', { defaultValue: 'Weather & Field Location' })}</div>
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => recalculateFromSensorHistory()}
+            style={{ padding: '0.45rem 0.8rem', fontSize: '0.84rem', minHeight: '36px', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+          >
+            <Icon name="sensor" size={15} /> {t('refresh_weather_btn', { defaultValue: 'Refresh Weather & Risk' })}
+          </button>
+        </div>
+        <p className="settings-note" style={{ marginBottom: '0.5rem' }}>
+          {weatherLocation
+            ? `Active Field Coordinates: ${weatherLocation.lat.toFixed(4)}° N, ${weatherLocation.lon.toFixed(4)}° E ${weatherLocation.name ? `(${weatherLocation.name})` : ''}`
+            : 'Using default agricultural coordinates.'}
         </p>
-        <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather} style={{ marginTop: '0.4rem' }}>
-          Use this device's location
-        </button>
-        {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary" type="button" onClick={fetchDeviceLocationForWeather} style={{ flex: 1, minWidth: '180px' }}>
+            <Icon name="eye" size={15} /> {t('use_gps_location', { defaultValue: 'Use My GPS Location' })}
+          </button>
+        </div>
+        {locationStatus && <p role="status" className="settings-note" style={{ marginTop: '0.5rem' }}>{locationStatus}</p>}
       </div>
 
       {/* 3. IoT Field Sensor Stream */}
@@ -432,17 +521,17 @@ function RiskScore() {
         {statusText && <p style={{ marginTop: '0.5rem', fontSize: '0.85rem', color: 'var(--ink-muted)' }}>{statusText}</p>}
 
         {sensorReading && (
-          <dl className="sensor-reading-list" aria-label="Received sensor values">
+          <dl className="sensor-reading-list" aria-label={t('received_sensor_values')}>
             {SENSOR_FIELDS.map(({ key, label, unit }) => (
               <div key={key} className="sensor-reading-row">
                 <dt>{label}</dt>
-                <dd>{sensorReading[key] === null ? 'Missing (nan)' : `${sensorReading[key]} ${unit}`}</dd>
+                <dd>{sensorReading[key] === null ? t('sensor_missing') : `${sensorReading[key]} ${unit}`}</dd>
               </div>
             ))}
           </dl>
         )}
         <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
-          Clear saved sensor test data
+          {t('clear_saved_sensor_test_data')}
         </button>
       </div>
 
@@ -496,6 +585,81 @@ function RiskScore() {
           <Icon name="camera" size={19} /> {t('proceed_to_step_2', { defaultValue: 'Confirm with Leaf Photo →' })}
         </Link>
       </div>
+
+      {/* Guided Pop-up Modal: Confirm Disease Outbreak via Vision AI */}
+      {showConfirmModal && (
+        <div className="flow-modal-overlay" role="dialog" aria-modal="true">
+          <div className="flow-modal-card">
+            <div className="flow-modal-icon-wrap" style={{ background: '#fef3c7', color: '#b45309' }}>
+              <Icon name="camera" size={26} />
+            </div>
+
+            <span className="step-tracker-pill step-tracker-predict flow-modal-pill">
+              <Icon name="camera" size={13} /> {t('step_2_predict', { defaultValue: '2 PREDICT: CONFIRM DISEASE' })}
+            </span>
+
+            <h2 className="flow-modal-title">
+              {t('confirm_disease_title', { defaultValue: 'Confirm Disease Symptoms' })}
+            </h2>
+
+            <p className="flow-modal-desc">
+              {t('confirm_disease_desc', {
+                defaultValue: 'Micro-climate telemetry indicates potential outbreak risk. Take or upload a close-up photo of the suspected rice leaf to confirm the diagnosis with AI vision.',
+              })}
+            </p>
+
+            {topDisease && (
+              <div className="flow-modal-preview-box">
+                <div style={{ textAlign: 'left' }}>
+                  <span className="flow-modal-preview-label">
+                    {t('detected_risk', { defaultValue: 'Detected Outbreak Risk' })}
+                  </span>
+                  <strong className="flow-modal-preview-name">
+                    {t(`disease_${topDisease.disease}`, { defaultValue: topDisease.disease })}
+                  </strong>
+                </div>
+                <span
+                  className="disease-score-badge flow-modal-preview-score"
+                  style={{
+                    background: `${BAND_COLOR[topDisease.band] || 'var(--ink-muted)'}22`,
+                    color: BAND_COLOR[topDisease.band] || 'var(--ink-muted)'
+                  }}
+                >
+                  {topDisease.score == null ? 'Risk' : `${topDisease.score}/100`}
+                </span>
+              </div>
+            )}
+
+            <div className="flow-modal-actions">
+              <button
+                type="button"
+                className="btn btn-primary flow-modal-btn flow-modal-btn-primary"
+                onClick={() => {
+                  sessionStorage.setItem('cg_dismissed_detect_modal', 'true');
+                  setShowConfirmModal(false);
+                  navigate('/camera');
+                }}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                <Icon name="camera" size={17} style={{ flexShrink: 0 }} />
+                <span style={{ whiteSpace: 'nowrap' }}>{t('confirm_with_photo_cta', { defaultValue: 'Yes, Confirm with Leaf Photo →' })}</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-secondary flow-modal-btn flow-modal-btn-secondary"
+                onClick={() => {
+                  sessionStorage.setItem('cg_dismissed_detect_modal', 'true');
+                  setShowConfirmModal(false);
+                }}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                <span style={{ whiteSpace: 'nowrap' }}>{t('review_scores_first', { defaultValue: 'Review Telemetry Scores First' })}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

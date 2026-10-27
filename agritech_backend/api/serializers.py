@@ -1,11 +1,14 @@
 from rest_framework import serializers
+
 from .models import (
+    DiseasePrediction,
     Farm,
+    FarmerMemory,
+    FarmerProfile,
+    RiskScore,
     SensorNode,
     SensorReading,
     TreatmentRecommendation,
-    DiseasePrediction,
-    RiskScore,
 )
 
 
@@ -15,30 +18,48 @@ class FarmSerializer(serializers.ModelSerializer):
         fields = "__all__"
         read_only_fields = ("user",)
 
+    def create(self, validated_data):
+        if "user" not in validated_data:
+            request = self.context.get("request")
+            if request and hasattr(request, "user") and request.user.is_authenticated:
+                validated_data["user"] = request.user
+        return super().create(validated_data)
+
 
 class SensorNodeSerializer(serializers.ModelSerializer):
     def validate_farm(self, farm):
-        if farm.user != self.context["request"].user:
+        request = self.context.get("request")
+        if request and hasattr(request, "user") and request.user.is_authenticated and farm.user != request.user:
             raise serializers.ValidationError("You do not own this farm.")
         return farm
+
     class Meta:
         model = SensorNode
         fields = "__all__"
 
 
 class SensorReadingSerializer(serializers.ModelSerializer):
+    client_uuid = serializers.UUIDField(required=False)
+
     def validate_sensor_node(self, sensor_node):
-        if sensor_node.farm.user != self.context["request"].user:
+        request = self.context.get("request")
+        if request and hasattr(request, "user") and request.user.is_authenticated and sensor_node.farm.user != request.user:
             raise serializers.ValidationError("You do not own this sensor node.")
         return sensor_node
 
     def validate(self, attrs):
-        ranges = {"temperature": (-40, 70), "humidity": (0, 100), "soil_moisture": (0, 100), "rainfall_mm": (0, 500)}
+        ranges = {
+            "temperature": (-40, 70),
+            "humidity": (0, 100),
+            "soil_moisture": (0, 4095),
+            "rainfall_mm": (0, 500),
+        }
         for field, (minimum, maximum) in ranges.items():
             value = attrs.get(field)
             if value is not None and not minimum <= value <= maximum:
                 raise serializers.ValidationError({field: f"Must be between {minimum} and {maximum}."})
         return attrs
+
     class Meta:
         model = SensorReading
         fields = "__all__"
@@ -51,10 +72,14 @@ class TreatmentRecommendationSerializer(serializers.ModelSerializer):
 
 
 class DiseasePredictionSerializer(serializers.ModelSerializer):
+    client_uuid = serializers.UUIDField(required=False)
+
     def validate_farm(self, farm):
-        if farm.user != self.context["request"].user:
+        request = self.context.get("request")
+        if request and hasattr(request, "user") and request.user.is_authenticated and farm.user != request.user:
             raise serializers.ValidationError("You do not own this farm.")
         return farm
+
     class Meta:
         model = DiseasePrediction
         fields = "__all__"
@@ -64,6 +89,21 @@ class RiskScoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = RiskScore
         fields = "__all__"
+
+
+class FarmerProfileSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FarmerProfile
+        fields = "__all__"
+        read_only_fields = ("user",)
+
+
+class FarmerMemorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FarmerMemory
+        fields = "__all__"
+        read_only_fields = ("user",)
+
 
 class PredictSerializer(serializers.Serializer):
     image = serializers.ImageField(required=True, allow_empty_file=False)
@@ -104,3 +144,7 @@ class FarmReadingSerializer(serializers.Serializer):
 class FarmerGuidanceSerializer(serializers.Serializer):
     language = serializers.ChoiceField(choices=("en", "hi", "pa", "bn", "ta"))
     readings = FarmReadingSerializer(many=True, allow_empty=False, max_length=30)
+
+
+class PredictionFeedbackSerializer(serializers.Serializer):
+    was_correct = serializers.BooleanField(required=True)

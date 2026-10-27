@@ -19,6 +19,16 @@ from datetime import timedelta
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
+# Load local .env file if present
+_env_file = BASE_DIR / '.env'
+if _env_file.exists():
+    with open(_env_file, 'r', encoding='utf-8') as _f:
+        for _line in _f:
+            _line = _line.strip()
+            if _line and not _line.startswith('#') and '=' in _line:
+                _k, _v = _line.split('=', 1)
+                os.environ[_k.strip()] = _v.strip()
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
@@ -39,6 +49,7 @@ ALLOWED_HOSTS = [
     "internal-rounds-sih-2026.onrender.com",
     "localhost",
     "127.0.0.1",
+    "testserver",
 ]
 
 SPECTACULAR_SETTINGS = {
@@ -191,8 +202,12 @@ OTP_SMS_PROVIDER = os.environ.get("OTP_SMS_PROVIDER", "disabled")
 TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "")
-GOOGLE_AI_API_KEY = os.environ.get("GOOGLE_AI_API_KEY", "")
-GOOGLE_AI_MODEL = os.environ.get("GOOGLE_AI_MODEL", "gemini-2.5-flash")
+GOOGLE_AI_API_KEY = (
+    os.environ.get("GOOGLE_AI_API_KEY", "")
+    or os.environ.get("GEMINI_API_KEY", "")
+    or os.environ.get("GOOGLE_API_KEY", "")
+)
+GOOGLE_AI_MODEL = os.environ.get("GOOGLE_AI_MODEL", "gemini-flash-lite-latest")
 AI_REQUEST_TIMEOUT_SECONDS = int(os.environ.get("AI_REQUEST_TIMEOUT_SECONDS", "25"))
 AUTH_COOKIE_SECURE = not DEBUG
 AUTH_COOKIE_SAMESITE = os.environ.get("AUTH_COOKIE_SAMESITE", "Lax")
@@ -206,9 +221,9 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ),
     "DEFAULT_THROTTLE_RATES": {
-        "otp_request": "20/hour",
-        "otp_verify": "30/hour",
-        "ai_requests": "10/hour",
+        "otp_request": "100/hour",
+        "otp_verify": "100/hour",
+        "ai_requests": "300/hour" if DEBUG else "60/hour",
     },
 }
 

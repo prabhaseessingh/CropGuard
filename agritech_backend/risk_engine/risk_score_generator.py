@@ -205,68 +205,13 @@ def calculate_bacterial_leaf_blight_risk(input_details: dict) -> dict:
         "agronomic_advisory": advisory
     }
 
-def calculate_tomato_leaf_curl_risk(input_details: dict) -> dict:
-    """
-    Calculates Tomato Leaf Curl Virus (ToLCV) risk (0-100%) using the peer-reviewed
-    Beta Regression Model from West Bengal (Gurung et al., 2022).
-    """
-    temp_max = input_details.get("temp_max", 30.0)
-    temp_min = input_details.get("temp_min", 22.0)
-    rh_morning = input_details.get("rh_morning", 85.0)
-    rh_evening = input_details.get("rh_evening", 60.0)
-    rainfall = input_details.get("rainfall", 0.0)
-    sunshine = input_details.get("sunshine_hours", 6.0)
-    wind_speed = input_details.get("wind_speed", 5.0)
-    
-    rh_mean = input_details.get("rh_mean")
-    if rh_mean is None:
-        rh_mean = (rh_morning + rh_evening) / 2.0
-        
-    # Gurung et al. West Bengal Beta Regression coefficients (logit link)
-    # g(mu) = -0.168 + 0.025*Tmax - 0.134*Tmin - 0.008*RHmean + 0.018*Rainfall + 0.014*Sunshine - 0.033*Wind
-    logit_g = (-0.168 
-               + 0.025 * temp_max 
-               - 0.134 * temp_min 
-               - 0.008 * rh_mean 
-               + 0.018 * rainfall 
-               + 0.014 * sunshine 
-               - 0.033 * wind_speed)
-    
-    # Logit link inverse: mu = e^g / (1 + e^g)
-    try:
-        mu_infected = math.exp(logit_g) / (1.0 + math.exp(logit_g))
-    except OverflowError:
-        mu_infected = 1.0 if logit_g > 0 else 0.0
-        
-    final_risk_score = mu_infected * 100.0
-    final_risk_score = max(0.0, min(final_risk_score, 100.0))
-    
-    if final_risk_score < 35.0:
-        band = "LOW"
-        advisory = "Vector activity and virus replication risk are low. Continue standard field practices."
-    elif final_risk_score < 70.0:
-        band = "MEDIUM"
-        advisory = "Moderate conditions favoring whitefly (Bemisia tabaci) replication. Monitor vector density closely."
-    else:
-        band = "HIGH"
-        advisory = ("HIGH CURL RISK! Warm days, cool nights, and high sunshine have stimulated whitefly vectors. "
-                    "Imidacloprid or yellow sticky trap deployment is highly recommended to prevent virus spread.")
-        
-    return {
-        "disease": "Tomato Leaf Curl",
-        "risk_score": round(final_risk_score, 1),
-        "risk_band": band,
-        "calculated_logit_g": round(logit_g, 4),
-        "agronomic_advisory": advisory
-    }
-
 
 def calculate_risk_score(disease: str, input_details: dict) -> dict:
     """
     Master API Function to route weather input payloads to specific zero-history disease modules.
     
     Parameters:
-    - disease (str): One of "rice_blast", "tomato_leaf_curl", "bacterial_leaf_blight"
+    - disease (str): One of "rice_blast", "bacterial_leaf_blight", etc.
     - input_details (dict): Payload containing weather and management parameters.
     
     Returns:
@@ -276,9 +221,7 @@ def calculate_risk_score(disease: str, input_details: dict) -> dict:
     
     if disease_lower in ["rice_blast", "blast"]:
         return calculate_rice_blast_risk(input_details)
-    elif disease_lower in ["tomato_leaf_curl", "tomato_curl", "leaf_curl"]:
-        return calculate_tomato_leaf_curl_risk(input_details)
     elif disease_lower in ["bacterial_leaf_blight", "leaf_blight", "blb"]:
         return calculate_bacterial_leaf_blight_risk(input_details)
     else:
-        raise ValueError(f"Unknown disease type: '{disease}'. Valid types: 'rice_blast', 'tomato_leaf_curl', 'bacterial_leaf_blight'")
+        raise ValueError(f"Unknown disease type: '{disease}'. Valid types: 'rice_blast', 'bacterial_leaf_blight'")

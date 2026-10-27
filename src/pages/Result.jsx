@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useSearchParams, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { getCachedRiskScores, getRecentPredictions, getPreference, savePrediction } from '../db/indexedDB'
+import { getCachedRiskScores, getRecentPredictions, getPrediction, getPreference, savePrediction, clearPresentationData } from '../db/indexedDB'
 import { submitPredictionFeedback } from '../services/api'
 import { getRiceRemedyPlan, normalizeRiceDiseaseLabel } from '../services/riceRemedies'
 import Icon from '../components/Icon'
 import { PRESENTATION_RISK_SCORES } from '../services/presentationData'
 
-function Result({ mode }) {
+function Result() {
   const { t } = useTranslation();
+  const [searchParams] = useSearchParams();
   const location = useLocation();
-  const isOptimize = mode === 'optimize' || location.pathname === '/optimize';
+  const targetScanId = searchParams.get('id') || location.state?.clientId;
+
   const [prediction, setPrediction] = useState(null);
   const [loading, setLoading] = useState(true);
   const [feedbackGiven, setFeedbackGiven] = useState(false);
@@ -22,14 +24,34 @@ function Result({ mode }) {
     let active = true;
     async function loadResult() {
       const [predictionResult, riskResult, presentationModeResult] = await Promise.allSettled([
-        getRecentPredictions(1),
+        getRecentPredictions(20),
         getCachedRiskScores(),
         getPreference('presentationMode'),
       ]);
       if (!active) return;
 
+      const isPresentation = presentationModeResult.status === 'fulfilled' && presentationModeResult.value === true;
+
+      if (!isPresentation) {
+        clearPresentationData().catch(() => {});
+      }
+
       if (predictionResult.status === 'fulfilled') {
-        setPrediction(predictionResult.value[0] || null);
+        const predictions = predictionResult.value || [];
+        const validPredictions = predictions.filter(
+          (p) => isPresentation || (p.source !== 'presentation' && !p.clientId?.startsWith('presentation'))
+        );
+        let selected = null;
+        if (targetScanId) {
+          selected = validPredictions.find((p) => p.clientId === targetScanId) || null;
+          if (!selected) {
+            try {
+              const direct = await getPrediction(targetScanId);
+              if (direct) selected = direct;
+            } catch {}
+          }
+        }
+        setPrediction(selected || validPredictions[0] || null);
       } else {
         setLoadError(predictionResult.reason instanceof Error
           ? predictionResult.reason.message
@@ -37,9 +59,9 @@ function Result({ mode }) {
       }
 
       if (riskResult.status === 'fulfilled') {
-        setRiskScores(presentationModeResult.status === 'fulfilled' && presentationModeResult.value
-          ? [...riskResult.value, ...PRESENTATION_RISK_SCORES]
-          : riskResult.value);
+        const rawScores = riskResult.value || [];
+        const validScores = rawScores.filter((r) => isPresentation || r.source !== 'presentation');
+        setRiskScores(isPresentation ? [...validScores, ...PRESENTATION_RISK_SCORES] : validScores);
       } else {
         setRiskLoadFailed(true);
       }
@@ -47,7 +69,7 @@ function Result({ mode }) {
     }
     loadResult();
     return () => { active = false; };
-  }, []);
+  }, [targetScanId]);
 
   async function giveFeedback(wasCorrect) {
     setFeedbackGiven(true);
@@ -135,75 +157,24 @@ function Result({ mode }) {
     )
     : null;
   const isPresentationPrediction = prediction.source === 'presentation';
-  const isPresentationRiceBlast = isPresentationPrediction && remedyPlan?.disease === 'rice_blast';
-  const remedyUrgency = isPresentationRiceBlast
-    ? t('presentation_blast_high_urgency')
-    : remedyPlan?.urgency;
-  const remedyActions = isPresentationRiceBlast
-    ? [t('presentation_blast_high_action')]
-    : remedyPlan?.actions || [];
-  const remedyLowInputOption = isPresentationRiceBlast
-    ? t('presentation_blast_low_input')
-    : remedyPlan?.lowInputOption;
+  const remedyUrgency = remedyPlan?.urgency;
+  const remedyActions = remedyPlan?.actions || [];
+  const remedyLowInputOption = remedyPlan?.lowInputOption;
 
   return (
     <div className="page page-enter">
       {/* Unified Stage Header Bar */}
       <div className="stage-header-bar">
-        {isOptimize ? (
-          <>
-            <div className="step-tracker-pill step-tracker-optimize">
-              <Icon name="sprout" size={14} /> OPTIMIZE: Low-Input Bio-Remedies
-            </div>
-            <Link to="/prevention" className="stage-nav-link">
-              ← Prevention Habits (PREVENT)
-            </Link>
-          </>
-        ) : (
-          <>
-            <div className="step-tracker-pill step-tracker-predict">
-              <Icon name="camera" size={14} /> PREDICT: Visual AI Diagnosis
-            </div>
-            <Link to="/risk-score" className="stage-nav-link">
-              ← Telemetry & Risk (DETECT)
-            </Link>
-          </>
-        )}
+        <div className="step-tracker-pill step-tracker-predict">
+          <Icon name="camera" size={14} /> {t('predict_step_pill')}
+        </div>
+        <Link to="/risk-score" className="stage-nav-link">
+          {t('back_to_detect_link')}
+        </Link>
       </div>
 
-      <h1>{isOptimize ? t('optimize_title', { defaultValue: 'Low-Input Bio-Remedies' }) : t('result_title')}</h1>
-      <p className="page-subtitle">
-        {isOptimize
-          ? t('optimize_subtitle', { defaultValue: 'Targeted biological treatments (Pseudomonas fluorescens) and balanced nitrogen to nurture crops with minimal chemical inputs.' })
-          : t('result_subtitle')}
-      </p>
-
-      {/* Hardware Risk Correlation Badge */}
-      <div className="card" style={{ background: '#f0f9ff', border: '1px solid #bae6fd', padding: '0.75rem 0.9rem', marginBottom: '0.85rem' }}>
-        <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0369a1', textTransform: 'uppercase' }}>
-          {t('pipeline_status', { defaultValue: 'Detection Rule: Hardware ➔ Visual Confirmation' })}
-        </div>
-        <div style={{ fontSize: '0.84rem', color: '#0c4a6e', marginTop: '0.2rem', lineHeight: 1.35 }}>
-          {diseaseRisk
-            ? `Hardware risk (${t(`risk_band_${diseaseRisk.band}`, { defaultValue: diseaseRisk.band })} for ${t(`disease_${diseaseRisk.disease}`, { defaultValue: diseaseRisk.disease })}) confirmed by leaf scan.`
-            : `Leaf vision scan confirmed disease presence with ${prediction.confidence}% confidence.`}
-        </div>
-      </div>
-
-      {isPresentationPrediction && (
-        <div className="quality-warning" role="note">{t('presentation_result_help')}</div>
-      )}
-
-      {prediction.source === 'online_llm' && (
-        <div className="quality-warning" role="note">
-          {t('online_result_notice')}
-        </div>
-      )}
-      {prediction.onlineFallback && (
-        <div className="quality-warning" role="status">
-          {t('online_fallback_notice')}
-        </div>
-      )}
+      <h1>{t('result_title')}</h1>
+      <p className="page-subtitle">{t('result_subtitle')}</p>
 
       <div className="card">
         <div className="card-label">
@@ -211,18 +182,18 @@ function Result({ mode }) {
           {prediction.source === 'online_llm' && ` · ${t('result_source_online')}`}
           {prediction.source === 'offline_onnx' && ` · ${t('result_source_offline')}`}
         </div>
-        <h2 style={{ color: 'var(--vine)', margin: '0.3rem 0' }}>
+        <h2 style={{ color: 'var(--vine)', fontSize: '1.45rem', fontWeight: 800, margin: '0.35rem 0 0.45rem' }}>
           {t(`disease_${prediction.diseaseLabel}`, { defaultValue: prediction.diseaseLabel })}
         </h2>
-        <p className="result-confidence">
+        <p className="result-confidence" style={{ fontSize: '0.96rem', fontWeight: 600, color: '#475569', margin: '0 0 0.2rem' }}>
           {t(prediction.source === 'online_llm' ? 'probability_estimate' : 'confidence')}: {prediction.confidence}%
         </p>
         <Link
           to="/camera"
           className="btn btn-primary"
-          style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', marginTop: '0.9rem' }}
+          style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginTop: '1rem', minHeight: '46px', fontSize: '1rem', fontWeight: 700, borderRadius: '9999px' }}
         >
-          <Icon name="scan" size={18} /> {t('scan_again')}
+          <Icon name="scan" size={19} /> {t('scan_again')}
         </Link>
       </div>
 
@@ -230,15 +201,9 @@ function Result({ mode }) {
         <section className="rice-remedy-section" aria-labelledby="rice-remedy-title">
           <div className="rice-remedy-heading">
             <div className="rice-remedy-heading-copy">
-              <span className="rice-remedy-kicker"><Icon name="leaf" size={16} /> {t('rice_low_input_kicker')}</span>
               <h2 id="rice-remedy-title">{t('recommended_treatment')}</h2>
               <p>{t(`disease_${remedyPlan.disease}`, { defaultValue: remedyPlan.disease.replaceAll('_', ' ') })}</p>
             </div>
-            <span className={`rice-risk-chip rice-risk-${remedyPlan.riskLevel}`}>
-              {remedyPlan.riskLevel === 'unknown'
-                ? t('rice_risk_unknown')
-                : t(`risk_band_${remedyPlan.riskLevel}`, { defaultValue: remedyPlan.riskLevel })}
-            </span>
           </div>
 
           {riskLoadFailed && (
@@ -247,7 +212,7 @@ function Result({ mode }) {
 
           <div className="rice-urgency-card">
             <Icon name={remedyPlan.riskLevel === 'critical' || remedyPlan.riskLevel === 'high' ? 'alert' : 'info'} size={19} />
-            <p>{remedyUrgency}</p>
+            <p>{t(`remedy_urgency_${remedyPlan.riskLevel}`, { defaultValue: remedyUrgency })}</p>
           </div>
 
           <div className="rice-action-list">
@@ -256,7 +221,7 @@ function Result({ mode }) {
                 <span className="rice-action-number">{index + 1}</span>
                 <div>
                   <span className="rice-action-label">{t('rice_field_action')}</span>
-                  <p>{action}</p>
+                  <p>{t(`remedy_action_${remedyPlan.disease}_${remedyPlan.riskLevel}_${index}`, { defaultValue: action })}</p>
                 </div>
               </article>
             ))}
@@ -264,19 +229,12 @@ function Result({ mode }) {
               <span className="rice-action-icon"><Icon name="leaf" size={19} /></span>
               <div>
                 <span className="rice-action-label">{t('rice_low_input_option')}</span>
-                <p>{remedyLowInputOption}</p>
+                <p>{t(`remedy_bio_${remedyPlan.disease}`, { defaultValue: remedyLowInputOption })}</p>
               </div>
             </article>
           </div>
-
-          <p className="rice-remedy-safety"><Icon name="info" size={15} /> {t('rice_remedy_safety')}</p>
         </section>
-      ) : (
-        <div className="model-readiness-warning" role="note">
-          <Icon name="alert" size={18} />
-          <p>{t('rice_remedy_model_mismatch')}</p>
-        </div>
-      )}
+      ) : null}
 
       {prediction.modelScores?.length > 0 && (
         <div className="card" style={{ marginTop: '1.25rem' }}>
@@ -305,37 +263,21 @@ function Result({ mode }) {
       ) : null}
 
       {/* Sequential Next Step Banner */}
-      {isOptimize ? (
-        <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1e3a47 0%, #2f5666 100%)' }}>
-          <span className="next-step-badge">
-            {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
-          </span>
-          <div className="next-step-title">
-            {t('next_to_recover_title', { defaultValue: 'Crop Residue Recovery (RECOVER)' })}
-          </div>
-          <div className="next-step-desc">
-            {t('next_to_recover_desc', { defaultValue: 'Quantify harvest stubble, paddy straw & crop biomass tonnage for biological recovery instead of burning.' })}
-          </div>
-          <Link to="/recover" className="next-step-btn" style={{ background: '#b07449', color: '#ffffff' }}>
-            <Icon name="recover" size={19} /> {t('proceed_to_step_5', { defaultValue: 'Quantify Harvest Biomass →' })}
-          </Link>
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1c3628 0%, #29523c 100%)' }}>
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_prevent_title', { defaultValue: 'Field Hygiene & Cultural Habits (PREVENT)' })}
         </div>
-      ) : (
-        <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1c3628 0%, #29523c 100%)' }}>
-          <span className="next-step-badge">
-            {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
-          </span>
-          <div className="next-step-title">
-            {t('next_to_prevent_title', { defaultValue: 'Field Hygiene & Cultural Habits (PREVENT)' })}
-          </div>
-          <div className="next-step-desc">
-            {t('next_to_prevent_desc', { defaultValue: 'View sanitation protocols, seed treatments, water aeration, and preventative habits to stop disease recurrence.' })}
-          </div>
-          <Link to="/prevention" className="next-step-btn">
-            <Icon name="shield" size={19} /> {t('proceed_to_step_3', { defaultValue: 'View Prevention Habits →' })}
-          </Link>
+        <div className="next-step-desc">
+          {t('next_to_prevent_desc', { defaultValue: 'View sanitation protocols, seed treatments, water aeration, and preventative habits to stop disease recurrence.' })}
         </div>
-      )}
+        <Link to="/prevention" className="next-step-btn">
+          <Icon name="shield" size={19} /> {t('proceed_to_step_3', { defaultValue: 'View Prevention Habits →' })}
+        </Link>
+      </div>
+
     </div>
   )
 }

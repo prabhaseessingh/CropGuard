@@ -1,101 +1,113 @@
 import { useEffect, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { getCachedRiskScores, getPreference, getRecentPredictions } from '../db/indexedDB'
-import { speak } from '../services/voiceGuidance'
 import Icon from '../components/Icon'
 import { PRESENTATION_RISK_SCORES } from '../services/presentationData'
 
 const BAND_ORDER = { low: 0, moderate: 1, high: 2, critical: 3 };
 
-// The 7 Farm Cycle Elements distributed symmetrically around (cx: 190, cy: 190, R: 122)
+// The 7 Farm Cycle Stages positioned in between 7 directional connecting arrows (cx: 210, cy: 210, R: 136)
 export const CIRCULARITY_STEPS = [
   {
     id: 'detect',
     label: 'DETECT',
+    stepNumber: 1,
     path: '/risk-score',
     color: '#15803d',
     iconName: 'sensor',
     title: 'Hardware & Weather Sensing',
-    desc: 'ESP32 IoT telemetry detects environmental disease risk possibilities.',
-    cx: 190,
-    cy: 68,
+    desc: 'Hardware sensor telemetry detects environmental disease risk possibilities.',
+    cx: 210,
+    cy: 74,
+    arrowPath: 'M 236.84 88.94 A 124 124 0 0 1 276.63 105.42 L 272.86 111.32 L 298.32 106.58 L 293.28 79.27 L 289.52 85.18 A 148 148 0 0 0 242.03 65.51 Z',
   },
   {
     id: 'predict',
     label: 'PREDICT',
+    stepNumber: 2,
     path: '/camera',
     color: '#0284c7',
     iconName: 'camera',
     title: 'Visual AI Diagnosis',
     desc: 'Capture leaf photo to confirm symptoms diagnosed by CNN model.',
-    cx: 285,
-    cy: 114,
+    cx: 316.33,
+    cy: 125.21,
+    arrowPath: 'M 321.38 155.51 A 124 124 0 0 1 333.30 196.89 L 326.34 197.63 L 345.92 214.58 L 364.13 193.61 L 357.17 194.35 A 148 148 0 0 0 342.94 144.96 Z',
   },
   {
     id: 'prevent',
     label: 'PREVENT',
+    stepNumber: 3,
     path: '/prevention',
-    color: '#059669',
+    color: '#4f46e5',
     iconName: 'shield',
     title: 'Field Sanitation & Habits',
     desc: 'Agronomic hygiene, seed treatment, and pathogen barrier practices.',
-    cx: 309,
-    cy: 217,
+    cx: 342.59,
+    cy: 240.27,
+    arrowPath: 'M 322.05 263.11 A 124 124 0 0 1 297.13 298.23 L 292.21 293.25 L 291.16 319.13 L 318.91 320.29 L 313.99 315.31 A 148 148 0 0 0 343.74 273.39 Z',
   },
   {
     id: 'optimize',
     label: 'OPTIMIZE',
-    path: '/optimize',
+    stepNumber: 4,
+    path: '/result',
     color: '#0d9488',
     iconName: 'sprout',
     title: 'Low-Input Bio-Remedies',
     desc: 'Pseudomonas bio-fungicides & balanced nitrogen application.',
-    cx: 243,
-    cy: 300,
+    cx: 269,
+    cy: 332.54,
+    arrowPath: 'M 238.34 330.72 A 124 124 0 0 1 195.34 333.13 L 196.17 326.18 L 175.28 341.49 L 191.67 363.91 L 192.50 356.96 A 148 148 0 0 0 243.82 354.08 Z',
   },
   {
     id: 'recover',
     label: 'RECOVER',
+    stepNumber: 5,
     path: '/recover',
-    color: '#b07449',
+    color: '#d97706',
     iconName: 'wheat',
     title: 'Residue Biomass Recovery',
     desc: 'Quantify harvest stubble, paddy straw & crop biomass tonnage.',
-    cx: 137,
-    cy: 300,
+    cx: 151,
+    cy: 332.54,
+    arrowPath: 'M 133.30 307.43 A 124 124 0 0 1 104.60 275.32 L 110.55 271.64 L 85.56 264.86 L 78.25 291.66 L 84.20 287.97 A 148 148 0 0 0 118.46 326.29 Z',
   },
   {
     id: 'reuse',
     label: 'REUSE',
+    stepNumber: 6,
     path: '/reuse',
     color: '#ea580c',
-    iconName: 'recycle',
+    iconName: 'reuse',
     title: 'Compost & Biochar Reuse',
     desc: 'Pusa Decomposer heat sanitization (>55°C) & pyrolysis.',
-    cx: 71,
-    cy: 217,
+    cx: 77.41,
+    cy: 240.27,
+    arrowPath: 'M 86.00 210.78 A 124 124 0 0 1 93.21 168.32 L 99.81 170.68 L 89.52 146.91 L 64.02 157.90 L 70.61 160.26 A 148 148 0 0 0 62.00 210.93 Z',
   },
   {
     id: 'measure',
     label: 'MEASURE',
+    stepNumber: 7,
     path: '/measure',
-    color: '#2e4737',
+    color: '#059669',
     iconName: 'gauge',
     title: 'Nutrient Credits & FCI',
     desc: 'Farm Circularity Index score & soil N-P-K credit ledger.',
-    cx: 95,
-    cy: 114,
+    cx: 103.67,
+    cy: 125.21,
+    arrowPath: 'M 132.08 113.54 A 124 124 0 0 1 169.77 92.71 L 172.04 99.33 L 184.21 76.47 L 159.72 63.38 L 161.99 70.00 A 148 148 0 0 0 117.00 94.87 Z',
   },
 ];
 
 function Home() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [topRisk, setTopRisk] = useState(null);
   const [hasRiskData, setHasRiskData] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [latestScan, setLatestScan] = useState(null);
   const [expandingNode, setExpandingNode] = useState(null);
   const expandTimerRef = useRef(null);
@@ -109,41 +121,38 @@ function Home() {
   const handleNodeClick = (s) => {
     if (expandingNode) return;
     setExpandingNode(s.id);
+    if (s.id === 'detect' || s.path === '/risk-score') {
+      try { sessionStorage.removeItem('cg_dismissed_detect_modal'); } catch {}
+    }
     expandTimerRef.current = setTimeout(() => {
       navigate(s.path);
-    }, 200);
-  };
-
-  const handleSectorClick = (sectorId, path) => {
-    if (expandingNode) return;
-    setExpandingNode(sectorId);
-    expandTimerRef.current = setTimeout(() => {
-      navigate(path);
-    }, 200);
+    }, 280);
   };
 
   const handleCenterClick = () => {
     if (expandingNode) return;
     setExpandingNode('center');
+    try { sessionStorage.removeItem('cg_dismissed_detect_modal'); } catch {}
     expandTimerRef.current = setTimeout(() => {
       navigate('/risk-score');
-    }, 200);
+    }, 280);
   };
 
   useEffect(() => {
     let cancelled = false;
 
     async function load() {
+      const presentationMode = (await getPreference('presentationMode')) === true;
       try {
-        const scans = await getRecentPredictions(1);
-        if (!cancelled && scans && scans[0]) {
-          setLatestScan(scans[0]);
+        const scans = await getRecentPredictions(10);
+        if (!cancelled && scans) {
+          const validScans = scans.filter((s) => presentationMode || (s.source !== 'presentation' && !s.clientId?.startsWith('presentation')));
+          setLatestScan(validScans[0] || null);
         }
       } catch {
         // non-blocking
       }
 
-      const presentationMode = await getPreference('presentationMode');
       if (cancelled) return;
       if (presentationMode) {
         const demoRisk = PRESENTATION_RISK_SCORES.reduce((worst, current) =>
@@ -157,9 +166,12 @@ function Home() {
       const riskScores = await getCachedRiskScores();
       if (cancelled) return;
 
-      if (riskScores.length > 0) {
+      const validScores = (riskScores || []).filter(
+        (r) => presentationMode || (r.source !== 'presentation' && r.source !== 'baseline')
+      );
+      if (validScores.length > 0) {
         setHasRiskData(true);
-        const worst = riskScores.reduce((a, b) =>
+        const worst = validScores.reduce((a, b) =>
           (BAND_ORDER[b.band] ?? 0) > (BAND_ORDER[a.band] ?? 0) ? b : a
         );
         setTopRisk(worst);
@@ -170,7 +182,6 @@ function Home() {
     }
 
     load();
-    getPreference('voiceGuidance').then((enabled) => setVoiceEnabled(enabled === true));
     window.addEventListener('sensorDataUpdated', load);
     window.addEventListener('presentationModeChanged', load);
     return () => {
@@ -191,131 +202,133 @@ function Home() {
     ? t('risk_data_unavailable_body', { defaultValue: 'Connect field sensor or fetch local weather forecast in Continuous Detection.' })
     : t(`risk_explanation_${topRisk.disease}`, { defaultValue: topRisk.explanation });
 
-  function readRisk() {
-    speak(`${title}. ${explanation}`, i18n.language);
-  }
+  const stageLabels = {
+    detect: t('stage_detect_label', { defaultValue: 'DETECT' }),
+    predict: t('stage_predict_label', { defaultValue: 'PREDICT' }),
+    prevent: t('stage_prevent_label', { defaultValue: 'PREVENT' }),
+    optimize: t('stage_optimize_label', { defaultValue: 'OPTIMIZE' }),
+    recover: t('stage_recover_label', { defaultValue: 'RECOVER' }),
+    reuse: t('stage_reuse_label', { defaultValue: 'REUSE' }),
+    measure: t('stage_measure_label', { defaultValue: 'MEASURE' }),
+  };
 
   return (
     <div className="page page-enter">
-      {/* 2. CIRCULARITY LOOP INFOGRAPHIC (CLEAN 7-STAGE CLOSED-LOOP WHEEL) */}
+      {/* 2. CIRCULARITY LOOP INFOGRAPHIC (INSPIRED BY REFERENCE 3-ARROW RECYCLE CYCLE) */}
       <div className="circularity-loop-card">
         {/* Interactive SVG Circularity Wheel */}
         <div className="loop-svg-container">
           <svg
-            viewBox="0 0 380 380"
+            viewBox="38 38 344 344"
             width="100%"
             height="auto"
             style={{ overflow: 'visible', userSelect: 'none', WebkitUserSelect: 'none' }}
           >
             <defs>
-              <linearGradient id="sweepTrack1" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#15803d" />
-                <stop offset="50%" stopColor="#22c55e" />
-                <stop offset="100%" stopColor="#0284c7" />
+              <linearGradient id="arrowGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#224235" />
+                <stop offset="100%" stopColor="#375a4b" />
               </linearGradient>
 
-              <linearGradient id="sweepTrack2" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#0284c7" />
-                <stop offset="50%" stopColor="#0d9488" />
-                <stop offset="100%" stopColor="#b07449" />
-              </linearGradient>
-
-              <linearGradient id="sweepTrack3" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#b07449" />
-                <stop offset="50%" stopColor="#ea580c" />
-                <stop offset="100%" stopColor="#16a34a" />
-              </linearGradient>
-
+              <filter id="arrowShadow" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="3.5" stdDeviation="3.5" floodColor="#0d2419" floodOpacity="0.25" />
+              </filter>
               <filter id="nodeDropShadow" x="-30%" y="-30%" width="160%" height="160%">
-                <feDropShadow dx="0" dy="3.5" stdDeviation="3.5" floodOpacity="0.22" />
+                <feDropShadow dx="0" dy="3.5" stdDeviation="3.5" floodColor="#000000" floodOpacity="0.25" />
               </filter>
             </defs>
 
-            {/* Background Circular Ring Track */}
+            {/* Background Subtle Track Guide Ring */}
             <circle
-              cx="190"
-              cy="190"
-              r="122"
+              cx="210"
+              cy="210"
+              r="136"
               fill="none"
-              stroke="rgba(255, 255, 255, 0.65)"
-              strokeWidth="24"
+              stroke="rgba(22, 101, 52, 0.08)"
+              strokeWidth="32"
             />
 
-            {/* 3 Flowing Curved Ribbon Track Arrows (NO text stamped on arrows) */}
-            {/* Sector 1: GROW & PROTECT */}
-            <path
-              d="M 102,108 A 122 122 0 0 1 278,108"
-              fill="none"
-              stroke="url(#sweepTrack1)"
-              strokeWidth="16"
-              strokeLinecap="round"
-            />
-
-            {/* Sector 2: OPTIMIZE & RECOVER */}
-            <path
-              d="M 288,124 A 122 122 0 0 1 148,296"
-              fill="none"
-              stroke="url(#sweepTrack2)"
-              strokeWidth="16"
-              strokeLinecap="round"
-            />
-
-            {/* Sector 3: REUSE & MEASURE */}
-            <path
-              d="M 126,290 A 122 122 0 0 1 85,124"
-              fill="none"
-              stroke="url(#sweepTrack3)"
-              strokeWidth="16"
-              strokeLinecap="round"
-            />
-
-            {/* Directional Flow Chevrons along the Track */}
-            {[
-              { x: 242, y: 76, rot: 52 },
-              { x: 308, y: 165, rot: 102 },
-              { x: 278, y: 265, rot: 148 },
-              { x: 190, y: 312, rot: 180 },
-              { x: 102, y: 265, rot: 212 },
-              { x: 72, y: 165, rot: 258 },
-              { x: 138, y: 76, rot: 308 },
-            ].map((chev, idx) => (
-              <polygon
-                key={idx}
-                points="-4,-3 5,0 -4,3"
-                fill="#ffffff"
-                filter="url(#nodeDropShadow)"
-                transform={`translate(${chev.x}, ${chev.y}) rotate(${chev.rot})`}
+            {/* 7 Curved Directional Arrows Positioned in Between the Stages (inspired by reference image) */}
+            {CIRCULARITY_STEPS.map((s) => (
+              <path
+                key={`arrow-${s.id}`}
+                d={s.arrowPath}
+                fill="url(#arrowGrad)"
+                filter="url(#arrowShadow)"
+                className="loop-sector-arrow"
+                aria-hidden="true"
               />
             ))}
 
-            {/* Center Closed-Loop Recycling Hub */}
+            {/* Center Farm Cycle Agricultural Renewal Hub */}
             <g
               className="loop-center-hub"
               role="button"
               tabIndex={0}
-              aria-label="Start Farm Cycle at Detect"
+              aria-label={t('start_farm_cycle_detect')}
               onClick={handleCenterClick}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleCenterClick(); } }}
             >
-              <circle cx="190" cy="190" r="44" fill="#ffffff" stroke="#93c5aa" strokeWidth="2.5" filter="url(#nodeDropShadow)" />
-              <circle cx="190" cy="190" r="37" fill="#f0fdf4" stroke="#dcfce7" strokeWidth="1" />
+              <circle cx="210" cy="210" r="45" fill="#ffffff" stroke="#86efac" strokeWidth="2.5" filter="url(#nodeDropShadow)" />
+              <circle cx="210" cy="210" r="38" fill="#f0fdf4" stroke="#dcfce7" strokeWidth="1" />
 
-              {/* Razor-sharp Universal 3-Arrow Recycling Symbol */}
-              <g transform="translate(177, 163)">
-                <Icon name="recycle" size={26} color="#15803d" strokeWidth={2.4} />
+              {/* Crisp Agricultural Farm Cycle Renewal Icon */}
+              <g transform="translate(210, 194)">
+                {/* Upper Clockwise Renewal Arrow */}
+                <path
+                  d="M -11,-2 A 12 12 0 0 1 10,-6"
+                  fill="none"
+                  stroke="#16a34a"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 6,-9 L 11,-6 L 8,-1"
+                  fill="none"
+                  stroke="#16a34a"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {/* Lower Clockwise Renewal Arrow */}
+                <path
+                  d="M 11,2 A 12 12 0 0 1 -10,6"
+                  fill="none"
+                  stroke="#16a34a"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M -6,9 L -11,6 L -8,1"
+                  fill="none"
+                  stroke="#16a34a"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {/* Center Sprout / Seedling */}
+                <path
+                  d="M 0,5.5 C 0,2 0,-0.5 0,-3.5 M 0,-0.5 C -3.5,-0.5 -5,-3 -3.5,-5.5 C -1,-5.5 0,-3 0,-0.5 M 0,-2 C 3.5,-2 5,-4.5 3.5,-7 C 1,-7 0,-4.5 0,-2"
+                  fill="none"
+                  stroke="#15803d"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
               </g>
 
-              <text x="190" y="206" textAnchor="middle" fontSize="7.6" fontWeight="900" fill="#1e362d" letterSpacing="0.06em">
-                FARM CYCLE
+              <text x="210" y="223" textAnchor="middle" fontSize="7.6" fontWeight="900" fill="#1e362d" letterSpacing="0.06em">
+                {t('farm_cycle_wheel')}
               </text>
-              <text x="190" y="217" textAnchor="middle" fontSize="6.8" fontWeight="800" fill="#15803d">
-                START DETECT →
+              <text x="210" y="234" textAnchor="middle" fontSize="6.8" fontWeight="800" fill="#15803d">
+                {t('start_detect_btn')}
               </text>
             </g>
 
-            {/* 7 Farm Cycle Symmetrical Nodes with Crisp Accurate Icons */}
-            {CIRCULARITY_STEPS.map((s) => {
+            {/* 7 Farm Cycle Symmetrical Nodes with Crisp Accurate Icons and Labels */}
+            {CIRCULARITY_STEPS.map((s, idx) => {
               const isExpanding = expandingNode === s.id;
+              const stageLabel = stageLabels[s.id] || s.label;
               return (
                 <g
                   key={s.id}
@@ -323,7 +336,7 @@ function Home() {
                   transform={`translate(${s.cx}, ${s.cy})`}
                   role="button"
                   tabIndex={0}
-                  aria-label={s.title}
+                  aria-label={t(`stage_${s.id}_title`, { defaultValue: s.title })}
                   onClick={() => handleNodeClick(s)}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleNodeClick(s); } }}
                 >
@@ -331,7 +344,7 @@ function Home() {
                     <circle
                       cx="0"
                       cy="0"
-                      r="26"
+                      r="32"
                       fill="none"
                       stroke={s.color}
                       strokeWidth="3.5"
@@ -340,67 +353,54 @@ function Home() {
                   )}
 
                   <g
-                    className={`loop-node-inner ${isExpanding ? 'is-expanding' : ''}`}
-                    transform={isExpanding ? 'scale(1.18)' : undefined}
+                    className="loop-node-inner"
+                    transform={isExpanding ? 'scale(1.25)' : undefined}
                   >
                     {/* Crisp circular node badge with white ring */}
                     <circle
                       cx="0"
                       cy="0"
-                      r={isExpanding ? 27 : 24}
+                      r={isExpanding ? 26 : 22}
                       fill={s.color}
                       stroke="#ffffff"
-                      strokeWidth={isExpanding ? 3.2 : 2.5}
+                      strokeWidth={isExpanding ? 3.4 : 2.5}
                       filter="url(#nodeDropShadow)"
                       className="node-main-circle"
                     />
 
-                    {/* Accurate razor-sharp vector icon centered */}
-                    <g transform="translate(-9, -15)">
-                      <Icon name={s.iconName} size={18} color="#ffffff" strokeWidth={2.4} />
+                    {/* Step number badge at top-right */}
+                    <g transform="translate(12, -12)">
+                      <circle cx="0" cy="0" r="6" fill="#ffffff" stroke={s.color} strokeWidth="1.4" />
+                      <text x="0" y="2.2" textAnchor="middle" fill={s.color} fontSize="5.8" fontWeight="900">
+                        {idx + 1}
+                      </text>
                     </g>
 
-                    {/* Sharp, highly legible uppercase label */}
+                    {/* Accurate razor-sharp vector icon centered */}
+                    <g transform="translate(-8.5, -13)">
+                      <Icon name={s.iconName} size={17} color="#ffffff" strokeWidth={2.4} />
+                    </g>
+
+                    {/* Sharp, highly legible uppercase label with adaptive sizing for Indic scripts */}
                     <text
                       x="0"
-                      y="13"
+                      y={stageLabel.length > 7 ? '10.5' : '11'}
                       textAnchor="middle"
                       fill="#ffffff"
-                      fontSize="6.8"
+                      fontSize={stageLabel.length > 7 ? '4.8' : stageLabel.length > 5 ? '5.4' : '6.2'}
                       fontWeight="800"
-                      letterSpacing="0.04em"
+                      letterSpacing={stageLabel.length > 6 ? '0.01em' : '0.03em'}
+                      textLength={stageLabel.length > 6 ? '34' : undefined}
+                      lengthAdjust={stageLabel.length > 6 ? 'spacingAndGlyphs' : undefined}
                       style={{ pointerEvents: 'none', userSelect: 'none' }}
                     >
-                      {s.label}
+                      {stageLabel}
                     </text>
                   </g>
                 </g>
               );
             })}
           </svg>
-        </div>
-
-        {/* 7-Step Farm Cycle Sequential Pipeline Strip */}
-        <div className="farm-cycle-pipeline">
-          <div className="pipeline-header">
-            <span>{t('continuous_cycle_pipeline', { defaultValue: 'Full Farm Cycle Sequence' })}</span>
-            <span className="pipeline-hint">{t('click_stage_hint', { defaultValue: 'Click any stage to view' })}</span>
-          </div>
-          <div className="pipeline-strip">
-            {CIRCULARITY_STEPS.map((s, idx) => (
-              <button
-                key={s.id}
-                type="button"
-                className="pipeline-step-chip"
-                onClick={() => handleNodeClick(s)}
-                style={{ '--step-color': s.color }}
-              >
-                <span className="step-chip-num">{idx + 1}</span>
-                <Icon name={s.iconName} size={13} />
-                <span className="step-chip-label">{s.label}</span>
-              </button>
-            ))}
-          </div>
         </div>
       </div>
 
@@ -410,54 +410,68 @@ function Home() {
         style={{
           background: 'linear-gradient(135deg, #0d3822 0%, #174d32 100%)',
           color: '#ffffff',
-          padding: '1.15rem',
-          borderRadius: '16px',
-          boxShadow: '0 4px 16px rgba(13, 56, 34, 0.25)',
+          padding: '1rem 1.15rem',
+          borderRadius: '18px',
+          boxShadow: '0 4px 18px rgba(13, 56, 34, 0.28)',
           marginBottom: '1rem',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
-          <span style={{ background: 'rgba(255,255,255,0.2)', padding: '0.2rem 0.55rem', borderRadius: '12px', fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.05em' }}>
-            CONTINUOUS DETECTION WORKFLOW
-          </span>
-        </div>
-        <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: '0.2rem 0 0.35rem', color: '#ffffff' }}>
-          Hardware Telemetry ➔ Leaf Photo Confirmation
+        <h3 style={{ fontSize: '1.08rem', fontWeight: 800, margin: '0 0 0.35rem', color: '#ffffff' }}>
+          {t('detection_pipeline_title')}
         </h3>
-        <p style={{ fontSize: '0.84rem', color: '#d1fae5', lineHeight: 1.4, margin: '0 0 0.85rem' }}>
-          Environmental conditions (humidity, leaf moisture, temperature) create risk possibilities first. The AI vision model then confirms the exact leaf diagnosis.
+        <p style={{ fontSize: '0.86rem', color: '#d1fae5', lineHeight: 1.4, margin: '0 0 0.75rem' }}>
+          {t('detection_pipeline_desc')}
         </p>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
           <button
             type="button"
             className="btn"
             onClick={() => navigate('/risk-score')}
             style={{
-              flex: 1,
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.55rem',
               background: '#22c55e',
               color: '#064e1f',
               fontWeight: 800,
-              fontSize: '0.86rem',
-              padding: '0.65rem 0.5rem',
+              fontSize: '0.94rem',
+              padding: '0.72rem 1rem',
+              minHeight: '46px',
+              whiteSpace: 'nowrap',
+              borderRadius: '12px',
+              border: 'none',
+              boxSizing: 'border-box',
+              cursor: 'pointer',
             }}
           >
-            <Icon name="sensor" size={17} /> Check Hardware Risk
+            <Icon name="sensor" size={18} /> {t('check_hardware_risk')}
           </button>
           <button
             type="button"
             className="btn btn-secondary"
             onClick={() => navigate('/camera')}
             style={{
-              flex: 1,
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.55rem',
               background: 'rgba(255,255,255,0.15)',
               color: '#ffffff',
-              border: '1px solid rgba(255,255,255,0.3)',
+              border: '1.5px solid rgba(255,255,255,0.35)',
               fontWeight: 700,
-              fontSize: '0.86rem',
-              padding: '0.65rem 0.5rem',
+              fontSize: '0.94rem',
+              padding: '0.72rem 1rem',
+              minHeight: '46px',
+              whiteSpace: 'nowrap',
+              borderRadius: '12px',
+              boxSizing: 'border-box',
+              cursor: 'pointer',
             }}
           >
-            <Icon name="camera" size={17} /> Scan Leaf Photo
+            <Icon name="camera" size={18} /> {t('scan_leaf_photo')}
           </button>
         </div>
       </div>
@@ -497,7 +511,7 @@ function Home() {
         >
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#507682', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Leaf Diagnosis Confirmed
+              {t('leaf_diagnosis_confirmed')}
             </div>
             <div style={{ fontWeight: 800, fontSize: '0.98rem', color: 'var(--ink)', marginTop: '0.15rem' }}>
               {t(`disease_${latestScan.diseaseLabel}`, { defaultValue: latestScan.diseaseLabel })}
@@ -528,14 +542,11 @@ function Home() {
         }}
       >
         <div>
-          <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#b07449', textTransform: 'uppercase' }}>
-            Downstream Circularity
-          </div>
-          <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#451a03', marginTop: '0.15rem' }}>
-            Crop Residue Recovery & Soil Credits
+          <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#451a03' }}>
+            {t('residue_recovery_soil_credits')}
           </div>
           <div style={{ fontSize: '0.78rem', color: '#78350f', marginTop: '0.15rem' }}>
-            Calculate stubble tonnage, compost pathogen sanitization & FCI.
+            {t('residue_recovery_desc')}
           </div>
         </div>
         <button
@@ -544,7 +555,7 @@ function Home() {
           onClick={() => navigate('/recover')}
           style={{ padding: '0.45rem 0.8rem', fontSize: '0.82rem', whiteSpace: 'nowrap', borderColor: '#b07449', color: '#b07449', fontWeight: 700 }}
         >
-          Open Recover →
+          {t('open_recover')}
         </button>
       </div>
 

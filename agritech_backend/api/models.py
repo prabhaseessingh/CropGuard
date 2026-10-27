@@ -141,7 +141,7 @@ class SensorReading(models.Model):
         blank=True
     )
 
-    # Rain since the preceding reading, in millimetres. Required by tomato risk rules.
+    # Rain since the preceding reading, in millimetres. Required by rice risk rules.
     rainfall_mm = models.FloatField(default=0.0)
 
     recorded_at = models.DateTimeField(

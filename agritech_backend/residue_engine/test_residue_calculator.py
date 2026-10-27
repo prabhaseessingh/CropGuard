@@ -49,8 +49,8 @@ class TestCropResidueCalculator(unittest.TestCase):
         self.assertGreaterEqual(mulch["irrigation_rounds_avoided"], 1.0)
 
     def test_disease_carryover_mulch_restriction(self):
-        # When disease is present (e.g. Late Blight), mulching must be flagged as unsuitable
-        mulch = calculate_mulching_stream(4.0, "tomato", disease_present=True, disease_name="late_blight")
+        # When disease is present (e.g. Bacterial Leaf Blight), mulching must be flagged as unsuitable
+        mulch = calculate_mulching_stream(4.0, "rice", disease_present=True, disease_name="bacterial_leaf_blight")
         self.assertFalse(mulch["is_suitable"])
         self.assertEqual(mulch["water_saved_liters"], 0.0)
         self.assertIn("Strict Agronomic Warning", mulch["prohibition_reason"])
@@ -69,9 +69,9 @@ class TestCropResidueCalculator(unittest.TestCase):
 
     def test_master_all_calculation(self):
         payload = {
-            "crop": "tomato",
+            "crop": "rice",
             "acreage": 2.0,
-            "yield_per_area": 18.0,
+            "yield_per_area": 3.0,
             "area_unit": "acres",
             "disease_present": False,
         }

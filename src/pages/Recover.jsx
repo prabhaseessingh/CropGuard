@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
-import { useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import Icon from '../components/Icon';
 import {
@@ -12,6 +12,7 @@ import {
   getResidueLogsByFarm,
   deleteResidueLog,
   getPreference,
+  getOrCreateActiveFarm,
   getNutrientLedgerByFarm,
   applyNutrientCredits,
   deleteNutrientLedgerEntry,
@@ -41,6 +42,7 @@ export default function Recover() {
   const stepRecoverRef = useRef(null);
   const stepReuseRef = useRef(null);
   const stepMeasureRef = useRef(null);
+  const userClearedHistoryRef = useRef(false);
   const locale = {
     en: 'en-IN',
     hi: 'hi-IN',
@@ -100,33 +102,38 @@ export default function Recover() {
   const [ledgerError, setLedgerError] = useState('');
   const [cycleCrop, setCycleCrop] = useState('rice');
   const [requiredInputs, setRequiredInputs] = useState({ n: '', p2o5: '', k2o: '' });
-  const [lastInputPlan, setLastInputPlan] = useState(null);
   const [isApplyingCredits, setIsApplyingCredits] = useState(false);
 
   // Farm info
   const [farmId, setFarmId] = useState('default');
 
-  // Load the selected farm and its offline ledger.
+  // Load the active farm and its offline ledger.
   useEffect(() => {
     let cancelled = false;
-    getPreference('farmId')
-      .then((id) => {
+    async function initFarm() {
+      try {
+        const id = await getOrCreateActiveFarm();
         if (!cancelled && id) setFarmId(id);
-      })
-      .catch(() => {
-        if (!cancelled) setLedgerError(t('recover_ledger_load_failed', { defaultValue: 'Could not load the farm nutrient ledger.' }));
-      });
+      } catch {
+        const id = (await getPreference('activeFarmId')) || (await getPreference('farmId')) || 'default';
+        if (!cancelled && id) setFarmId(id);
+      }
+    }
+    initFarm();
     return () => { cancelled = true; };
-  }, [t]);
+  }, []);
 
   const loadFarmData = useCallback(async () => {
     try {
+      const isPresentation = (await getPreference('presentationMode')) === true;
       const [logs, ledger] = await Promise.all([
         getResidueLogsByFarm(farmId),
         getNutrientLedgerByFarm(farmId),
       ]);
-      setSavedLogs(logs);
-      setLedgerEntries(ledger);
+      const validLogs = (logs || []).filter((l) => isPresentation || l.source !== 'presentation');
+      const validLedger = (ledger || []).filter((l) => isPresentation || l.source !== 'presentation');
+      setSavedLogs(validLogs);
+      setLedgerEntries(validLedger);
       setLedgerError('');
     } catch {
       setLedgerError(t('recover_ledger_load_failed', { defaultValue: 'Could not load the farm nutrient ledger.' }));
@@ -137,13 +144,16 @@ export default function Recover() {
     let cancelled = false;
     async function load() {
       try {
+        const isPresentation = (await getPreference('presentationMode')) === true;
         const [logs, ledger] = await Promise.all([
           getResidueLogsByFarm(farmId),
           getNutrientLedgerByFarm(farmId),
         ]);
         if (cancelled) return;
-        setSavedLogs(logs);
-        setLedgerEntries(ledger);
+        const validLogs = (logs || []).filter((l) => isPresentation || l.source !== 'presentation');
+        const validLedger = (ledger || []).filter((l) => isPresentation || l.source !== 'presentation');
+        setSavedLogs(validLogs);
+        setLedgerEntries(validLedger);
         setLedgerError('');
       } catch {
         if (!cancelled) {
@@ -152,7 +162,12 @@ export default function Recover() {
       }
     }
     load();
-    return () => { cancelled = true; };
+    const handlePresentationChange = () => { load(); };
+    window.addEventListener('presentationModeChanged', handlePresentationChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('presentationModeChanged', handlePresentationChange);
+    };
   }, [farmId, t]);
 
   useEffect(() => {
@@ -247,10 +262,11 @@ export default function Recover() {
   }, [plannedRequirements, availableCredits]);
 
   // Handle Save Batch
-  async function handleSaveBatch() {
+  async function handleSaveBatchInternal(silent = false) {
+    if (biomass.suitableCleanDryTonnes <= 0) return null;
     setIsSaving(true);
-    setSaveSuccessMsg('');
-    const profile = CROP_AGRONOMIC_PROFILES[selectedCrop];
+    if (!silent) setSaveSuccessMsg('');
+    const profile = CROP_AGRONOMIC_PROFILES[selectedCrop] || CROP_AGRONOMIC_PROFILES.rice;
 
     const logRecord = {
       farmId,
@@ -274,11 +290,12 @@ export default function Recover() {
     };
 
     try {
-      await saveResidueLogWithNutrientCredits(logRecord, activeStream === 'compost' ? {
+      const nutrientCredits = {
         n: composting.nPlantAvailableKg,
         p2o5: composting.p2o5PlantAvailableKg,
         k2o: composting.k2oPlantAvailableKg,
-      } : {});
+      };
+      const saved = await saveResidueLogWithNutrientCredits(logRecord, nutrientCredits);
       // Try optional cloud sync if online
       if (navigator.onLine) {
         try {
@@ -298,40 +315,80 @@ export default function Recover() {
           // Cloud sync failed or offline; local record is safely preserved
         }
       }
-      setSaveSuccessMsg(t('recover_save_success', { defaultValue: 'Residue batch recorded successfully!' }));
       await loadFarmData();
+      if (!silent) {
+        setSaveSuccessMsg(t('recover_save_success', { defaultValue: 'Residue batch recorded successfully!' }));
+      }
+      return saved;
     } catch {
-      setSaveSuccessMsg(t('recover_save_failed', { defaultValue: 'Could not record residue batch.' }));
+      if (!silent) {
+        setSaveSuccessMsg(t('recover_save_failed', { defaultValue: 'Could not record residue batch.' }));
+      }
+      return null;
     } finally {
       setIsSaving(false);
-      setTimeout(() => setSaveSuccessMsg(''), 4000);
+      if (!silent) {
+        setTimeout(() => setSaveSuccessMsg(''), 4000);
+      }
     }
   }
 
+  async function handleSaveBatch() {
+    return handleSaveBatchInternal(false);
+  }
+
+  // Auto-record active calculation if entering MEASURE with empty ledger (only if user hasn't explicitly cleared history)
+  useEffect(() => {
+    if (userClearedHistoryRef.current) return;
+    if (sessionStorage.getItem('cg_history_cleared') === 'true') return;
+    if (activeSection === 'measure' && farmId && savedLogs.length === 0 && !isSaving && biomass.suitableCleanDryTonnes > 0) {
+      handleSaveBatchInternal(true);
+    }
+  }, [activeSection, farmId, savedLogs.length, isSaving, biomass.suitableCleanDryTonnes]);
+
   async function handleDeleteLog(clientId) {
+    userClearedHistoryRef.current = true;
+    setSavedLogs((current) => current.filter((l) => l.clientId !== clientId));
     await deleteResidueLog(clientId);
     await loadFarmData();
   }
 
   async function handleDeleteLedgerEntry(clientId) {
+    userClearedHistoryRef.current = true;
+    setLedgerEntries((current) => current.filter((e) => e.clientId !== clientId));
     await deleteNutrientLedgerEntry(clientId);
     await loadFarmData();
   }
 
   async function handleClearAllLedger() {
-    if (window.confirm(t('confirm_clear_ledger', { defaultValue: 'Clear all recorded batches and nutrient credits?' }))) {
+    userClearedHistoryRef.current = true;
+    try {
+      sessionStorage.setItem('cg_history_cleared', 'true');
+    } catch {}
+    setRequiredInputs({ n: '', p2o5: '', k2o: '' });
+    setSavedLogs([]);
+    setLedgerEntries([]);
+    try {
       await clearNutrientLedgerByFarm(farmId);
-      await loadFarmData();
+      if (farmId !== 'default') {
+        await clearNutrientLedgerByFarm('default');
+      }
+    } catch (e) {
+      console.warn('Could not clear ledger:', e);
     }
+    await loadFarmData();
   }
 
   async function handleApplyCredits() {
     setLedgerError('');
-    setLastInputPlan(null);
     setIsApplyingCredits(true);
     try {
-      const plan = await applyNutrientCredits(farmId, cycleCrop, plannedRequirements);
-      setLastInputPlan(plan);
+      // User is applying credits, reset the explicit cleared flag
+      userClearedHistoryRef.current = false;
+      try {
+        sessionStorage.removeItem('cg_history_cleared');
+      } catch {}
+      await applyNutrientCredits(farmId, cycleCrop, plannedRequirements);
       await loadFarmData();
     } catch (error) {
       setLedgerError(error.message || t('recover_plan_failed', { defaultValue: 'Could not save the next-cycle input plan.' }));
@@ -339,6 +396,10 @@ export default function Recover() {
       setIsApplyingCredits(false);
     }
   }
+
+  const handleProceedToMeasure = () => {
+    navigate('/measure');
+  };
 
   return (
     <div className="page page-enter recover-page">
@@ -376,7 +437,7 @@ export default function Recover() {
         </div>
 
         {/* Crop Selector Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.45rem', marginTop: '0.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: '0.45rem', marginTop: '0.5rem' }}>
           {Object.entries(CROP_AGRONOMIC_PROFILES).map(([key, profile]) => {
             const isSelected = selectedCrop === key;
             return (
@@ -412,7 +473,7 @@ export default function Recover() {
           <button
             type="button"
             className={`btn ${calcMode === 'acreage' ? 'btn-primary' : 'btn-secondary'}`}
-            style={{ flex: 1, padding: '0.55rem', fontSize: '0.85rem' }}
+            style={{ flex: 1, padding: '0.7rem 0.5rem', fontSize: '0.94rem', fontWeight: 700, borderRadius: '12px', minHeight: '44px' }}
             onClick={() => setCalcMode('acreage')}
           >
             {t('mode_acreage', { defaultValue: 'Acreage & Yield' })}
@@ -420,7 +481,7 @@ export default function Recover() {
           <button
             type="button"
             className={`btn ${calcMode === 'direct' ? 'btn-primary' : 'btn-secondary'}`}
-            style={{ flex: 1, padding: '0.55rem', fontSize: '0.85rem' }}
+            style={{ flex: 1, padding: '0.7rem 0.5rem', fontSize: '0.94rem', fontWeight: 700, borderRadius: '12px', minHeight: '44px' }}
             onClick={() => setCalcMode('direct')}
           >
             {t('mode_direct', { defaultValue: 'Direct Production' })}
@@ -429,24 +490,24 @@ export default function Recover() {
 
         {/* Input Fields based on Mode */}
         {calcMode === 'acreage' ? (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginTop: '0.9rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', marginTop: '0.95rem' }}>
             <div>
-              <label style={{ fontSize: '0.8rem', fontWeight: '700', color: 'var(--ink-muted)', display: 'block', marginBottom: '0.25rem' }}>
+              <label style={{ fontSize: '0.84rem', fontWeight: '800', color: '#475569', display: 'block', marginBottom: '0.35rem' }}>
                 {t('area', { defaultValue: 'Area' })} ({areaUnit === 'acres' ? t('acres', { defaultValue: 'Acres' }) : t('hectares', { defaultValue: 'Hectares' })})
               </label>
-              <div style={{ display: 'flex', gap: '0.3rem' }}>
+              <div style={{ display: 'flex', gap: '0.35rem' }}>
                 <input
                   type="number"
                   step="0.1"
                   min="0.1"
                   value={acreage}
                   onChange={(e) => setAcreage(Math.max(0.1, parseFloat(e.target.value) || 0.1))}
-                  style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '0.95rem' }}
+                  style={{ width: '100%', padding: '0.65rem 0.75rem', borderRadius: '10px', border: '1.5px solid #cbd5e1', fontSize: '1rem', minHeight: '44px', boxSizing: 'border-box' }}
                 />
                 <select
                   value={areaUnit}
                   onChange={(e) => handleAreaUnitChange(e.target.value)}
-                  style={{ borderRadius: '8px', border: '1px solid var(--border)', padding: '0 0.3rem', fontSize: '0.75rem', fontWeight: '700' }}
+                  style={{ borderRadius: '10px', border: '1.5px solid #cbd5e1', padding: '0 0.5rem', fontSize: '0.84rem', fontWeight: '800', background: '#f8fafc', minHeight: '44px', cursor: 'pointer' }}
                 >
                   <option value="acres">ac</option>
                   <option value="hectares">ha</option>
@@ -455,7 +516,7 @@ export default function Recover() {
             </div>
 
             <div>
-              <label style={{ fontSize: '0.8rem', fontWeight: '700', color: 'var(--ink-muted)', display: 'block', marginBottom: '0.25rem' }}>
+              <label style={{ fontSize: '0.84rem', fontWeight: '800', color: '#475569', display: 'block', marginBottom: '0.35rem' }}>
                 {t('primary_yield', { defaultValue: 'Primary Yield' })} (t/{areaUnit === 'acres' ? 'ac' : 'ha'})
               </label>
               <input
@@ -464,7 +525,7 @@ export default function Recover() {
                 min="0.1"
                 value={yieldPerArea}
                 onChange={(e) => setYieldPerArea(Math.max(0.1, parseFloat(e.target.value) || 0.1))}
-                style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '0.95rem' }}
+                style={{ width: '100%', padding: '0.65rem 0.75rem', borderRadius: '10px', border: '1.5px solid #cbd5e1', fontSize: '1rem', minHeight: '44px', boxSizing: 'border-box' }}
               />
             </div>
           </div>
@@ -485,16 +546,16 @@ export default function Recover() {
         )}
 
         {/* Disease / Pathogen Screening Integration */}
-        <div style={{ marginTop: '1rem', padding: '0.8rem', background: diseasePresent ? 'var(--tomato-soft)' : 'var(--surface-alt)', borderRadius: '10px' }}>
+        <div style={{ marginTop: '1rem', padding: '0.8rem', background: diseasePresent ? 'var(--red-soft)' : 'var(--surface-alt)', borderRadius: '10px' }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={diseasePresent}
               onChange={(e) => setDiseasePresent(e.target.checked)}
-              style={{ width: '18px', height: '18px', accentColor: 'var(--tomato)' }}
+              style={{ width: '18px', height: '18px', accentColor: 'var(--red-status)' }}
             />
-            <span style={{ fontSize: '0.88rem', fontWeight: '700', color: diseasePresent ? 'var(--tomato)' : 'var(--ink)' }}>
-              {t('disease_detected_toggle', { defaultValue: 'Crop showed disease symptoms (Blight / Spot / Rot)' })}
+            <span style={{ fontSize: '0.88rem', fontWeight: '700', color: diseasePresent ? 'var(--red-status)' : 'var(--ink)' }}>
+              {t('disease_detected_toggle', { defaultValue: 'Crop showed disease symptoms (Blight / Blast / Spot)' })}
             </span>
           </label>
 
@@ -513,11 +574,13 @@ export default function Recover() {
                 style={{ width: '100%', padding: '0.45rem', borderRadius: '6px', border: '1px solid var(--border)', fontSize: '0.82rem' }}
               >
                 <option value="">{t('select_disease_optional', { defaultValue: '-- Select Detected Disease --' })}</option>
-                <option value="late_blight">Late Blight (Phytophthora infestans)</option>
-                <option value="early_blight">Early Blight (Alternaria solani)</option>
-                <option value="bacterial_spot">Bacterial Spot (Xanthomonas)</option>
-                <option value="rice_blast">Rice Blast (Magnaporthe oryzae)</option>
-                <option value="bacterial_leaf_blight">Bacterial Leaf Blight (Xanthomonas oryzae)</option>
+                <option value="rice_blast">{t('disease_rice_blast', { defaultValue: 'Rice Blast (Magnaporthe oryzae)' })}</option>
+                <option value="bacterial_leaf_blight">{t('disease_bacterial_leaf_blight', { defaultValue: 'Bacterial Leaf Blight (Xanthomonas oryzae)' })}</option>
+                <option value="brown_spot">{t('disease_brown_spot', { defaultValue: 'Brown Spot (Bipolaris oryzae)' })}</option>
+                <option value="sheath_blight">{t('disease_sheath_blight', { defaultValue: 'Sheath Blight (Rhizoctonia solani)' })}</option>
+                <option value="rice_tungro">{t('disease_rice_tungro', { defaultValue: 'Rice Tungro Virus (RTSV/RTBV)' })}</option>
+                <option value="rice_hispa">{t('disease_rice_hispa', { defaultValue: 'Rice Hispa (Dicladispa armigera)' })}</option>
+                <option value="bacterial_leaf_streak">{t('disease_bacterial_leaf_streak', { defaultValue: 'Bacterial Leaf Streak' })}</option>
               </select>
             </div>
           )}
@@ -538,7 +601,7 @@ export default function Recover() {
           {showAdvanced && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.5rem', marginTop: '0.6rem', padding: '0.6rem', background: 'var(--surface-alt)', borderRadius: '8px' }}>
               <div>
-                <label style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--ink-muted)' }}>RPR Ratio</label>
+                <label style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--ink-muted)' }}>{t('rpr_ratio', { defaultValue: 'RPR Ratio' })}</label>
                 <input
                   type="number"
                   step="0.05"
@@ -549,7 +612,7 @@ export default function Recover() {
                 />
               </div>
               <div>
-                <label style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--ink-muted)' }}>Moisture %</label>
+                <label style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--ink-muted)' }}>{t('moisture_pct', { defaultValue: 'Moisture %' })}</label>
                 <input
                   type="number"
                   step="1"
@@ -562,7 +625,7 @@ export default function Recover() {
                 />
               </div>
               <div>
-                <label style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--ink-muted)' }}>Collectable %</label>
+                <label style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--ink-muted)' }}>{t('collectable_pct', { defaultValue: 'Collectable %' })}</label>
                 <input
                   type="number"
                   step="1"
@@ -625,18 +688,16 @@ export default function Recover() {
         <div className="card-label" style={{ color: 'var(--vine-deep)' }}>
           {t('circular_economic_potential', { defaultValue: 'VALORIZATION VALUE POTENTIAL' })}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: '0.2rem' }}>
-          <div>
-            <span style={{ fontSize: '1.7rem', fontWeight: '800', color: 'var(--vine-deep)', fontFamily: 'var(--font-display)' }}>
-              {formatNumber(summary.totalEconomicValueInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}
-            </span>
-            <span style={{ fontSize: '0.8rem', color: 'var(--ink-muted)', marginLeft: '0.4rem' }}>
-              {t('combined_economic_value', { defaultValue: 'fertilizer savings + carbon credit' })}
-            </span>
-          </div>
-          <span className="step-count" style={{ background: 'var(--vine)', color: '#fff' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.2rem' }}>
+          <span style={{ fontSize: '1.75rem', fontWeight: '800', color: 'var(--vine-deep)', fontFamily: 'var(--font-display)', lineHeight: 1.1 }}>
+            {formatNumber(summary.totalEconomicValueInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}
+          </span>
+          <span className="step-count" style={{ background: 'var(--vine)', color: '#fff', flexShrink: 0 }}>
             {t('net_co2e_total', { value: formatNumber(summary.totalCo2eClimateBenefitTonnes) })}
           </span>
+        </div>
+        <div style={{ fontSize: '0.82rem', color: 'var(--ink-muted)', marginTop: '0.35rem', whiteSpace: 'nowrap' }}>
+          {t('combined_economic_value', { defaultValue: 'fertilizer savings + carbon credit' })}
         </div>
       </div>
 
@@ -657,7 +718,7 @@ export default function Recover() {
           style={{ background: '#f97316', color: '#ffffff' }}
           onClick={() => navigate('/reuse')}
         >
-          <Icon name="recycle" size={19} /> {t('proceed_to_step_6', { defaultValue: 'Choose Valorization Stream →' })}
+          <Icon name="recycle" size={19} /> {t('proceed_to_step_6', { defaultValue: 'Proceed to Composting & Reuse →' })}
         </button>
       </div>
     </>
@@ -673,7 +734,7 @@ export default function Recover() {
         style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.75rem', fontSize: '0.85rem' }}
         onClick={() => navigate('/recover')}
       >
-        ← {t('back_to_recover', { defaultValue: 'Residue Biomass (RECOVER)' })}
+        {t('back_to_recover', { defaultValue: '← Biomass Recovery (RECOVER)' })}
       </button>
 
       {/* Hero Banner for Reuse */}
@@ -702,16 +763,16 @@ export default function Recover() {
         }}
       >
         <span>
-          <strong>{formatCropName(selectedCrop)}:</strong> {formatNumber(calculationResult.suitableResidueCleanTonnes)} {t('tonnes_unit')} {t('suitable_biomass', { defaultValue: 'clean biomass available' })}
+          <strong>{formatCropName(selectedCrop)}:</strong> {formatNumber(biomass?.suitableCleanDryTonnes ?? calculationResult?.suitableResidueCleanTonnes ?? 0)} {t('tonnes_unit')} {t('suitable_biomass', { defaultValue: 'clean biomass available' })}
         </span>
       </div>
 
       {/* Three Streams Navigation Tabs - STEP 6: REUSE */}
-      <div ref={stepReuseRef} style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.8rem' }}>
+      <div ref={stepReuseRef} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem' }}>
         <button
           type="button"
           className={`btn ${activeStream === 'compost' ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ flex: 1, padding: '0.65rem 0.3rem', fontSize: '0.85rem', borderRadius: '10px' }}
+          style={{ flex: 1, padding: '0.75rem 0.4rem', fontSize: '0.92rem', fontWeight: 700, borderRadius: '12px', minHeight: '44px' }}
           onClick={() => setActiveStream('compost')}
         >
           <Icon name="flask" size={17} /> {t('stream_composting', { defaultValue: 'Composting' })}
@@ -720,7 +781,7 @@ export default function Recover() {
         <button
           type="button"
           className={`btn ${activeStream === 'mulch' ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ flex: 1, padding: '0.65rem 0.3rem', fontSize: '0.85rem', borderRadius: '10px' }}
+          style={{ flex: 1, padding: '0.75rem 0.4rem', fontSize: '0.92rem', fontWeight: 700, borderRadius: '12px', minHeight: '44px' }}
           onClick={() => setActiveStream('mulch')}
         >
           <Icon name="droplets" size={17} /> {t('stream_mulching', { defaultValue: 'Mulching' })}
@@ -729,7 +790,7 @@ export default function Recover() {
         <button
           type="button"
           className={`btn ${activeStream === 'biochar' ? 'btn-primary' : 'btn-secondary'}`}
-          style={{ flex: 1, padding: '0.65rem 0.3rem', fontSize: '0.85rem', borderRadius: '10px' }}
+          style={{ flex: 1, padding: '0.75rem 0.4rem', fontSize: '0.92rem', fontWeight: 700, borderRadius: '12px', minHeight: '44px' }}
           onClick={() => setActiveStream('biochar')}
         >
           <Icon name="flame" size={17} /> {t('stream_biochar', { defaultValue: 'Biochar' })}
@@ -835,11 +896,11 @@ export default function Recover() {
             </div>
             {mulching.isSuitable ? (
               <span className="status-pill status-synced">
-                <Icon name="droplets" size={14} /> {mulching.evaporationReductionPct}% Evap Cut
+                <Icon name="droplets" size={14} /> {t('evap_cut', { count: mulching.evaporationReductionPct })}
               </span>
             ) : (
-              <span className="status-pill" style={{ background: 'var(--tomato-soft)', color: 'var(--tomato)' }}>
-                <Icon name="alert" size={14} /> Prohibited
+              <span className="status-pill" style={{ background: 'var(--red-soft)', color: 'var(--red-status)' }}>
+                <Icon name="alert" size={14} /> {t('prohibited')}
               </span>
             )}
           </div>
@@ -860,7 +921,7 @@ export default function Recover() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem', margin: '0.9rem 0' }}>
                 <div style={{ padding: '0.6rem', background: 'var(--surface-alt)', borderRadius: '8px' }}>
                   <span style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
-                    Water Conserved
+                    {t('water_conserved')}
                   </span>
                   <strong style={{ fontSize: '1.2rem', color: '#1a5f7a' }}>
                     {formatNumber(mulching.waterSavedLiters / 1000)} kL
@@ -872,13 +933,13 @@ export default function Recover() {
 
                 <div style={{ padding: '0.6rem', background: 'var(--leaf-soft)', borderRadius: '8px' }}>
                   <span style={{ fontSize: '0.72rem', color: 'var(--vine-deep)', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
-                    Irrigation Cycles Avoided
+                    {t('irrigation_cycles_avoided')}
                   </span>
                   <strong style={{ fontSize: '1.25rem', color: 'var(--vine-deep)' }}>
-                    {mulching.irrigationRoundsAvoided} Rounds
+                    {mulching.irrigationRoundsAvoided} {t('rounds_unit')}
                   </strong>
                   <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--vine)' }}>
-                    saves electricity & pumping
+                    {t('saves_electricity_pumping')}
                   </small>
                 </div>
               </div>
@@ -887,21 +948,21 @@ export default function Recover() {
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem', textAlign: 'center' }}>
                   <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                    <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Soil Covered</span>
-                    <strong>{mulching.soilCoverAcres} Acres</strong>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('soil_covered', { defaultValue: 'Soil Covered' })}</span>
+                    <strong>{mulching.soilCoverAcres} {t('acres_unit', { defaultValue: 'Acres' })}</strong>
                     <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>({mulching.soilCoverHectares} ha)</small>
                   </div>
 
                   <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                    <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Weed Suppression</span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('weed_suppression', { defaultValue: 'Weed Suppression' })}</span>
                     <strong>{mulching.weedSuppressionPct}%</strong>
-                    <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>biomass reduction</small>
+                    <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>{t('biomass_reduction', { defaultValue: 'biomass reduction' })}</small>
                   </div>
 
                   <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                    <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Soil Temp Damp</span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('soil_temp_damp', { defaultValue: 'Soil Temp Damp' })}</span>
                     <strong>2.5 - 4.5°C</strong>
-                    <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>cooling at noon</small>
+                    <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>{t('cooling_at_noon', { defaultValue: 'cooling at noon' })}</small>
                   </div>
                 </div>
               </div>
@@ -932,41 +993,41 @@ export default function Recover() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem', margin: '0.9rem 0' }}>
             <div style={{ padding: '0.6rem', background: 'var(--surface-alt)', borderRadius: '8px' }}>
               <span style={{ fontSize: '0.72rem', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
-                Biochar Yield
+                {t('biochar_yield_label')}
               </span>
-              <strong style={{ fontSize: '1.2rem', color: 'var(--vine)' }}>{biochar.biocharProducedTonnes} Tonnes</strong>
-              <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>({biochar.biocharYieldPct}% dry mass yield)</small>
+              <strong style={{ fontSize: '1.2rem', color: 'var(--vine)' }}>{biochar.biocharProducedTonnes} {t('tonnes_unit', { defaultValue: 'Tonnes' })}</strong>
+              <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--ink-muted)' }}>({biochar.biocharYieldPct}% {t('dry_mass_yield_unit')})</small>
             </div>
 
             <div style={{ padding: '0.6rem', background: 'var(--turmeric-soft)', borderRadius: '8px' }}>
               <span style={{ fontSize: '0.72rem', color: '#6b4a0f', textTransform: 'uppercase', display: 'block', fontWeight: '700' }}>
-                Carbon Credit Value (VCM)
+                {t('carbon_credit_value_vcm', { defaultValue: 'Carbon Credit Value (VCM)' })}
               </span>
               <strong style={{ fontSize: '1.25rem', color: '#6b4a0f' }}>{formatNumber(biochar.carbonCreditPotentialInr, { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}</strong>
-              <small style={{ display: 'block', fontSize: '0.68rem', color: '#6b4a0f' }}>@ ₹1,800/tCO₂e (CORC)</small>
+              <small style={{ display: 'block', fontSize: '0.68rem', color: '#6b4a0f' }}>{t('corc_rate_label', { defaultValue: '@ ₹1,800/tCO₂e (CORC)' })}</small>
             </div>
           </div>
 
           {/* IPCC 2019 Carbon Accounting Breakdown */}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', marginBottom: '0.4rem' }}>
-              Carbon Accounting (IPCC 2019 Refinement, Vol 4, Ch 5, App 4):
+              {t('carbon_accounting_heading', { defaultValue: 'Carbon Accounting (IPCC 2019 Refinement, Vol 4, Ch 5, App 4):' })}
             </span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem', textAlign: 'center' }}>
               <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>Organic Carbon</span>
+                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('organic_carbon', { defaultValue: 'Organic Carbon' })}</span>
                 <strong>{biochar.totalOrganicCarbonTonnes} t C</strong>
                 <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>({biochar.carbonContentPct}% Corg)</small>
               </div>
 
               <div style={{ padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>100-Yr Stable C</span>
+                <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', display: 'block' }}>{t('stable_carbon_100yr', { defaultValue: '100-Yr Stable C' })}</span>
                 <strong>{biochar.durableCarbonStored100yrTonnes} t C</strong>
                 <small style={{ fontSize: '0.65rem', color: 'var(--ink-muted)', display: 'block' }}>(F_perm = {IPCC_F_PERM_100YR})</small>
               </div>
 
               <div style={{ padding: '0.5rem', background: 'var(--leaf-soft)', borderRadius: '6px' }}>
-                <span style={{ fontSize: '0.7rem', color: 'var(--vine-deep)', display: 'block' }}>Net Sequestered</span>
+                <span style={{ fontSize: '0.7rem', color: 'var(--vine-deep)', display: 'block' }}>{t('net_sequestered', { defaultValue: 'Net Sequestered' })}</span>
                 <strong style={{ color: 'var(--vine-deep)' }}>{biochar.netCo2eSequesteredTonnes} t CO₂e</strong>
                 <small style={{ fontSize: '0.65rem', color: 'var(--vine)', display: 'block' }}>({biochar.co2ePerTonneBiochar} t/t biochar)</small>
               </div>
@@ -976,11 +1037,17 @@ export default function Recover() {
           {/* Avoided Open Burning Pollutants */}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--ink-muted)', textTransform: 'uppercase', display: 'block', marginBottom: '0.4rem' }}>
-              Avoided Stubble Burning Emissions (IARI Baseline):
+              {t('avoided_burning_heading', { defaultValue: 'Avoided Stubble Burning Emissions (IARI Baseline):' })}
             </span>
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.5rem', background: 'var(--surface-alt)', borderRadius: '6px' }}>
-              <span style={{ fontSize: '0.85rem' }}>🔥 <strong>{biochar.avoidedBurningEmissionsCo2eTonnes} t CO₂e</strong> avoided smoke GHG</span>
-              <span style={{ fontSize: '0.85rem' }}>💨 <strong>{biochar.avoidedPm25SmokeKg} kg</strong> PM2.5 prevented</span>
+              <span style={{ fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                <Icon name="flame" size={14} color="#ea580c" />
+                <span><strong>{biochar.avoidedBurningEmissionsCo2eTonnes} t CO₂e</strong> {t('avoided_smoke_ghg', { defaultValue: 'avoided smoke GHG' })}</span>
+              </span>
+              <span style={{ fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                <Icon name="wind" size={14} color="#0284c7" />
+                <span><strong>{biochar.avoidedPm25SmokeKg} kg</strong> {t('pm25_prevented', { defaultValue: 'PM2.5 prevented' })}</span>
+              </span>
             </div>
           </div>
         </div>
@@ -1051,7 +1118,7 @@ export default function Recover() {
                   <button
                     type="button"
                     className="btn-icon"
-                    style={{ minWidth: '36px', minHeight: '36px', borderRadius: '8px', color: 'var(--tomato)' }}
+                    style={{ minWidth: '36px', minHeight: '36px', borderRadius: '8px', color: 'var(--red-status)' }}
                     onClick={() => handleDeleteLog(log.clientId)}
                     aria-label={t('delete_residue_entry')}
                   >
@@ -1079,7 +1146,7 @@ export default function Recover() {
           type="button"
           className="next-step-btn"
           style={{ background: '#a855f7', color: '#ffffff' }}
-          onClick={() => navigate('/measure')}
+          onClick={handleProceedToMeasure}
         >
           <Icon name="gauge" size={19} /> {t('proceed_to_step_7', { defaultValue: 'View Nutrient Ledger & FCI →' })}
         </button>
@@ -1097,7 +1164,7 @@ export default function Recover() {
         style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.75rem', fontSize: '0.85rem' }}
         onClick={() => navigate('/reuse')}
       >
-        ← {t('back_to_reuse', { defaultValue: 'Valorization Streams (REUSE)' })}
+        {t('back_to_reuse', { defaultValue: '← Valorization Streams (REUSE)' })}
       </button>
 
       <section ref={stepMeasureRef} className="card circularity-dashboard" aria-labelledby="circularity-heading">
@@ -1207,15 +1274,6 @@ export default function Recover() {
               ? t('applying_credits', { defaultValue: 'Applying credits...' })
               : t('apply_credits_button', { defaultValue: 'Apply credits & save cycle plan' })}
           </button>
-          {lastInputPlan && (
-            <p className="input-plan-confirmation" role="status">
-              {t('cycle_plan_saved', { defaultValue: 'Cycle plan saved.' })}{' '}
-              {t('inputs_after_credits', { defaultValue: 'Inputs to source after credits:' })}{' '}
-              N {formatNumber(lastInputPlan.remainingInputsKg.n, { maximumFractionDigits: 1 })} kg ·
-              P₂O₅ {formatNumber(lastInputPlan.remainingInputsKg.p2o5, { maximumFractionDigits: 1 })} kg ·
-              K₂O {formatNumber(lastInputPlan.remainingInputsKg.k2o, { maximumFractionDigits: 1 })} kg
-            </p>
-          )}
           {ledgerError && <p className="input-plan-error" role="alert">{ledgerError}</p>}
         </div>
 
@@ -1319,10 +1377,10 @@ export default function Recover() {
         </p>
       </section>
 
-      {/* Final Closed-Loop Completion Banner: MEASURE -> DETECT */}
+      {/* Final Farm Cycle Completion Banner: MEASURE -> DETECT */}
       <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #0d3822 0%, #174d32 100%)', margin: '1.5rem 0' }}>
         <span className="next-step-badge" style={{ color: '#86efac' }}>
-          {t('loop_complete_badge', { defaultValue: 'Closed-Loop Agriculture' })} ↺
+          {t('loop_complete_badge', { defaultValue: 'Farm Cycle' })} ↺
         </span>
         <div className="next-step-title">
           {t('cycle_complete_title', { defaultValue: 'Farm Cycle Completed!' })}
@@ -1343,7 +1401,7 @@ export default function Recover() {
             onClick={() => navigate('/')}
             style={{ background: 'none', border: 'none', color: '#86efac', fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' }}
           >
-            ← Back to Farm Cycle Wheel
+            {t('back_to_farm_cycle')}
           </button>
         </div>
       </div>
@@ -1355,70 +1413,54 @@ export default function Recover() {
         <div
           role="dialog"
           aria-modal="true"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.6)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1rem',
-            zIndex: 1000,
-          }}
+          className="flow-modal-overlay sources-modal-overlay"
           onClick={() => setShowSourcesModal(false)}
         >
           <div
-            className="card"
-            style={{
-              maxWidth: '440px',
-              maxHeight: '85vh',
-              overflowY: 'auto',
-              background: 'var(--surface)',
-              padding: '1.4rem',
-              borderRadius: '16px',
-            }}
+            className="card flow-modal-card sources-modal-card"
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem' }}>
-              <h2 style={{ fontSize: '1.25rem' }}>Scientific Sources & Methodology</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem', width: '100%' }}>
+              <h2 className="flow-modal-title" style={{ fontSize: '1.2rem', textAlign: 'left', margin: 0 }}>{t('sources_methodology_title', { defaultValue: 'Scientific Sources & Methodology' })}</h2>
               <button
                 type="button"
                 className="btn-icon"
-                style={{ minWidth: '32px', minHeight: '32px', borderRadius: '50%' }}
+                style={{ minWidth: '32px', minHeight: '32px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                 onClick={() => setShowSourcesModal(false)}
+                aria-label={t('close')}
               >
-                ✕
+                <Icon name="close" size={16} />
               </button>
             </div>
 
             <div style={{ fontSize: '0.84rem', lineHeight: '1.48', color: 'var(--ink)' }}>
               <p style={{ marginBottom: '0.6rem' }}>
-                Every conversion parameter in CropGuard Recover is derived from peer-reviewed literature and national research institutions:
+                {t('methodology_intro', { defaultValue: 'Every conversion parameter in CropGuard Recover is derived from peer-reviewed literature and national research institutions:' })}
               </p>
 
-              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>1. Biomass & RPR Baselines:</h4>
+              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>{t('method_biomass_baselines_title', { defaultValue: '1. Biomass & RPR Baselines:' })}</h4>
               <p style={{ color: 'var(--ink-muted)' }}>
-                • <strong>Paddy Straw RPR (1.50):</strong> MNRE National Biomass Resource Assessment (2018); Hiloidhari et al. (Renewable & Sustainable Energy Reviews, 2014).<br />
-                • <strong>Tomato Vines RPR (0.35 fresh / 0.088 dry):</strong> CBI Market Intelligence (2021); FAO Agro-waste bulletins; MDPI Agronomy (2020).<br />
-                • <strong>Wheat Bhusa (1.30):</strong> ICAR-IARI (Pathak et al., 2010).
+                • <strong>{t('method_paddy_straw_rpr_label', { defaultValue: 'Paddy Straw RPR (1.50):' })}</strong> {t('method_paddy_straw_rpr_desc', { defaultValue: 'MNRE National Biomass Resource Assessment (2018); Hiloidhari et al. (Renewable & Sustainable Energy Reviews, 2014).' })}<br />
+                • <strong>{t('method_rice_husk_rpr_label', { defaultValue: 'Rice Husk & Stubble RPR (0.25 - 1.50):' })}</strong> {t('method_rice_husk_rpr_desc', { defaultValue: 'MNRE & ICAR National Biomass Assessment.' })}<br />
+                • <strong>{t('method_wheat_bhusa_label', { defaultValue: 'Wheat Bhusa (1.30):' })}</strong> {t('method_wheat_bhusa_desc', { defaultValue: 'ICAR-IARI (Pathak et al., 2010).' })}
               </p>
 
-              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>2. Composting & Nutrient Credits:</h4>
+              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>{t('method_composting_nutrient_title', { defaultValue: '2. Composting & Nutrient Credits:' })}</h4>
               <p style={{ color: 'var(--ink-muted)' }}>
-                • <strong>Pusa Decomposer:</strong> ICAR-IARI (2021) technology documentation.<br />
-                • <strong>Nutrient Recovery (N: 1.5%, P₂O₅: 0.8%, K₂O: 1.8%):</strong> ICAR-NRRI & IARI residue compost analyses.<br />
-                • <strong>Season-1 Plant Availability:</strong> N: 30%, P: 50%, K: 80% mineralization factors per Singh et al. (2018).
+                • <strong>{t('method_pusa_decomposer_label', { defaultValue: 'Pusa Decomposer:' })}</strong> {t('method_pusa_decomposer_desc', { defaultValue: 'ICAR-IARI (2021) technology documentation.' })}<br />
+                • <strong>{t('method_nutrient_recovery_label', { defaultValue: 'Nutrient Recovery (N: 1.5%, P₂O₅: 0.8%, K₂O: 1.8%):' })}</strong> {t('method_nutrient_recovery_desc', { defaultValue: 'ICAR-NRRI & IARI residue compost analyses.' })}<br />
+                • <strong>{t('method_season1_availability_label', { defaultValue: 'Season-1 Plant Availability:' })}</strong> {t('method_season1_availability_desc', { defaultValue: 'N: 30%, P: 50%, K: 80% mineralization factors per Singh et al. (2018).' })}
               </p>
 
-              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>3. Mulching & Water Retention:</h4>
+              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>{t('method_mulching_water_title', { defaultValue: '3. Mulching & Water Retention:' })}</h4>
               <p style={{ color: 'var(--ink-muted)' }}>
-                • <strong>Evaporation Cut & Water Savings (65 mm / 650,000 L/ha):</strong> Punjab Agricultural University (PAU) trials (Prihar et al., 1996; Jalota & Arora, 2002; Sidhu et al., 2015).
+                • <strong>{t('method_evaporation_savings_label', { defaultValue: 'Evaporation Cut & Water Savings (65 mm / 650,000 L/ha):' })}</strong> {t('method_evaporation_savings_desc', { defaultValue: 'Punjab Agricultural University (PAU) trials (Prihar et al., 1996; Jalota & Arora, 2002; Sidhu et al., 2015).' })}
               </p>
 
-              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>4. Biochar Carbon Sequestration:</h4>
+              <h4 style={{ color: 'var(--vine)', marginTop: '0.7rem' }}>{t('method_biochar_sequestration_title', { defaultValue: '4. Biochar Carbon Sequestration:' })}</h4>
               <p style={{ color: 'var(--ink-muted)' }}>
-                • <strong>IPCC 2019 Refinement (Vol 4, Ch 5, App 4):</strong> Default 100-year carbon permanence factor F_perm = 0.80 for slow pyrolysis &ge; 450°C with H/C &lt; 0.40.<br />
-                • <strong>Avoided Stubble Burning Emissions (1.565 t CO₂e/t):</strong> IARI combustion emissions inventories (Pathak et al., 2012; Jain et al., 2014).
+                • <strong>{t('method_ipcc_refinement_label', { defaultValue: 'IPCC 2019 Refinement (Vol 4, Ch 5, App 4):' })}</strong> {t('method_ipcc_refinement_desc', { defaultValue: 'Default 100-year carbon permanence factor F_perm = 0.80 for slow pyrolysis ≥ 450°C with H/C < 0.40.' })}<br />
+                • <strong>{t('method_avoided_stubble_label', { defaultValue: 'Avoided Stubble Burning Emissions (1.565 t CO₂e/t):' })}</strong> {t('method_avoided_stubble_desc', { defaultValue: 'IARI combustion emissions inventories (Pathak et al., 2012; Jain et al., 2014).' })}
               </p>
             </div>
 
@@ -1428,11 +1470,12 @@ export default function Recover() {
               style={{ width: '100%', marginTop: '1.1rem' }}
               onClick={() => setShowSourcesModal(false)}
             >
-              Close Sources
+              {t('close_sources')}
             </button>
           </div>
         </div>
       )}
+
     </div>
   );
 }

@@ -137,6 +137,22 @@ export async function getRecentPredictions(limit = 5) {
   const all = await db.getAll('predictions');
   return all.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, limit);
 }
+
+export async function getPrediction(clientId) {
+  if (!clientId) return null;
+  const db = await initDB();
+  return db.get('predictions', clientId);
+}
+
+export async function deletePrediction(clientId) {
+  const db = await initDB();
+  await db.delete('predictions', clientId);
+}
+
+export async function clearAllPredictions() {
+  const db = await initDB();
+  await db.clear('predictions');
+}
  
 export async function getLatestSensorData() {
   const db = await initDB();
@@ -209,25 +225,28 @@ export async function getPresentationScenarios() {
 export async function clearPresentationData() {
   const db = await initDB();
   const tx = db.transaction(
-    ['presentationScenarios', 'sensorData', 'predictions', 'residueLogs', 'nutrientLedger'],
+    ['presentationScenarios', 'sensorData', 'predictions', 'residueLogs', 'nutrientLedger', 'riskScores'],
     'readwrite',
   );
   const sensorStore = tx.objectStore('sensorData');
   const predictionStore = tx.objectStore('predictions');
   const residueStore = tx.objectStore('residueLogs');
   const ledgerStore = tx.objectStore('nutrientLedger');
-  const [sensorRows, predictionRows, residueRows, ledgerRows] = await Promise.all([
+  const riskStore = tx.objectStore('riskScores');
+  const [sensorRows, predictionRows, residueRows, ledgerRows, riskRows] = await Promise.all([
     sensorStore.getAll(),
     predictionStore.getAll(),
     residueStore.getAll(),
     ledgerStore.getAll(),
+    riskStore.getAll(),
   ]);
   await tx.objectStore('presentationScenarios').clear();
   await Promise.all([
     ...sensorRows.filter((row) => row.source === 'presentation').map((row) => sensorStore.delete(row.id)),
-    ...predictionRows.filter((row) => row.source === 'presentation').map((row) => predictionStore.delete(row.clientId)),
+    ...predictionRows.filter((row) => row.source === 'presentation' || row.clientId === 'presentation-result-sample' || row.clientId?.startsWith('presentation')).map((row) => predictionStore.delete(row.clientId)),
     ...residueRows.filter((row) => row.source === 'presentation').map((row) => residueStore.delete(row.clientId)),
     ...ledgerRows.filter((row) => row.source === 'presentation').map((row) => ledgerStore.delete(row.clientId)),
+    ...riskRows.filter((row) => row.source === 'presentation' || row.source === 'baseline').map((row) => riskStore.delete(row.disease)),
   ]);
   await tx.done;
 }
@@ -267,7 +286,13 @@ async function saveRecord(store, prefix, data) {
 async function getByFarm(store, farmId) {
   const db = await initDB();
   const rows = await db.getAllFromIndex(store, 'by-farm-id', farmId);
-  return rows.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  if ((!rows || rows.length === 0) && farmId && farmId !== 'default') {
+    const defaultRows = await db.getAllFromIndex(store, 'by-farm-id', 'default');
+    if (defaultRows && defaultRows.length > 0) {
+      return defaultRows.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+  }
+  return (rows || []).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 }
  
 // Farm profiles
@@ -347,12 +372,12 @@ export async function clearNutrientLedgerByFarm(farmId) {
   const ledgerStore = tx.objectStore('nutrientLedger');
   const [logs, ledger] = await Promise.all([logStore.getAll(), ledgerStore.getAll()]);
   for (const log of logs) {
-    if (!farmId || log.farmId === farmId) {
+    if (!farmId || farmId === 'default' || log.farmId === farmId || log.farmId === 'default') {
       await logStore.delete(log.clientId);
     }
   }
   for (const entry of ledger) {
-    if (!farmId || entry.farmId === farmId) {
+    if (!farmId || farmId === 'default' || entry.farmId === farmId || entry.farmId === 'default') {
       await ledgerStore.delete(entry.clientId);
     }
   }

@@ -23,7 +23,7 @@ class ResidueCalculatorAPITests(TestCase):
         crop_keys = [c['key'] for c in response.data['crops']]
         self.assertIn('rice', crop_keys)
         self.assertIn('wheat', crop_keys)
-        self.assertIn('tomato', crop_keys)
+        self.assertIn('cotton', crop_keys)
 
     def test_calculate_residue_valid_paddy(self):
         payload = {
@@ -48,12 +48,12 @@ class ResidueCalculatorAPITests(TestCase):
 
     def test_calculate_residue_disease_disqualification(self):
         payload = {
-            'crop': 'tomato',
+            'crop': 'rice',
             'acreage': 2.0,
-            'yield_per_area': 12.0,
+            'yield_per_area': 2.5,
             'area_unit': 'acres',
             'disease_present': True,
-            'disease_name': 'Late Blight',
+            'disease_name': 'Bacterial Leaf Blight',
         }
         response = self.client.post('/api/residue/calculate/', payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)

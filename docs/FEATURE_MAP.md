@@ -17,7 +17,7 @@ flowchart TD
   Result --> Remedy[Risk-aware rice remedy guidance]
 
   App --> Weather[Open-Meteo forecast and history]
-  App --> Sensors[ESP32 sensor over Web Bluetooth]
+  App --> Sensors[Hardware sensor over Web Bluetooth]
   Weather --> Fusion[Weather and sensor feature fusion]
   Sensors --> Local[IndexedDB]
   Fusion --> Risk[Local multi-disease risk engine]
@@ -26,8 +26,8 @@ flowchart TD
 
   App --> Guides[Localized disease-prevention library]
   App --> Recovery[Residue recovery calculator]
-  Recovery --> Streams[Compost, mulch, or biochar estimates]
   Streams --> Ledger[Residue log and nutrient-credit ledger]
+  Recovery --> Streams[Compost, mulch, or biochar estimates]
   Ledger --> Circularity[Circularity metrics and next-cycle nutrient planner]
   Ledger -. optional API request .-> Backend[Django REST API]
   App -. online account and API features .-> Backend
@@ -40,7 +40,7 @@ flowchart TD
 | Farmer app | React single-page app with home, scan, risk, results, prevention, recovery, settings, and login routes | Installable PWA; core local workflows use IndexedDB |
 | Image workflow | Camera/gallery input, up to three photos, downscaling, blur warning, model-input preview, progress, and local scan history | ONNX Runtime Web; inference is performed in the browser |
 | Risk scoring | Six enabled rice-disease rules, evidence/confidence indicators, missing-input reporting, and risk bands | Local JS engine; fuses saved sensor features with Open-Meteo data or cached weather |
-| Field telemetry | Web Bluetooth connection to a CropGuard ESP32 service; parses and stores nine telemetry fields | Bluetooth permission and supported browser required; saved readings can be scored later |
+| Field telemetry | Web Bluetooth connection to a CropGuard sensor hardware service; parses and stores nine telemetry fields | Bluetooth permission and supported browser required; saved readings can be scored later |
 | Guidance | Rice disease-prevention guides in English, Hindi, Punjabi, Bengali, and Tamil; result remedies are risk-tiered where mapped | Guides are bundled locally and remain available offline |
 | Residue recovery | Crop/area/yield inputs; biomass estimates; compost, mulch, and biochar pathways; optional advanced assumptions | Calculator runs locally; can make an optional API calculation request |
 | Circularity | Locally saved residue batches, nutrient credits, next-cycle input planning, and a farm circularity dashboard | IndexedDB-backed; history is device-local |
@@ -76,7 +76,7 @@ They concern integration, usability, evidence, and product completeness.
   cross-device continuity and the backend's role unclear.
 - **Risk has two incompatible sources of truth.** The farmer-facing risk page
   calculates rice risks with the browser-side engine, while the Django risk
-  endpoint calls `tomato_risk_engine`. A client may therefore see different
+  endpoint calls `crop_risk_engine`. A client may therefore see different
   outputs depending on which surface it uses; standardize the domain rules and
   response contract or clearly designate one engine as authoritative.
 - **Disease coverage is inconsistent across risk, guides, and remedies.** The

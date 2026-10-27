@@ -50,6 +50,21 @@ class RequestOTPView(views.APIView):
             return response.Response({"detail": "Too many codes requested. Please try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
         if ip_address and OTPChallenge.objects.filter(requested_ip=ip_address, created_at__gte=hour_ago).count() >= settings.OTP_MAX_REQUESTS_PER_IP_HOUR:
             return response.Response({"detail": "Too many requests from this network. Please try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+        if settings.OTP_SMS_PROVIDER in ("console", "development", "dummy"):
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            OTPChallenge.objects.create(
+                phone_hash=phone_hash,
+                otp_hash=make_password(code),
+                requested_ip=ip_address,
+                expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
+            )
+            print(f"[OTP CONSOLE] Verification code for {phone}: {code}")
+            resp_data = {"detail": "Verification code sent."}
+            if settings.DEBUG:
+                resp_data["otp"] = code
+            return response.Response(resp_data, status=status.HTTP_200_OK)
+
         return response.Response({"detail": "SMS provider adapter has not been installed."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 class VerifyOTPView(views.APIView):
