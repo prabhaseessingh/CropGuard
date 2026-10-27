@@ -496,7 +496,7 @@ function RiskScore() {
   return (
     <div className="page-container">
       <div className="page-header">
-        <h1 className="page-title">{t('risk_analysis')}</h1>
+        <h1 className="page-title">{t('risk_title', { defaultValue: t('risk_analysis', { defaultValue: 'Disease Risk Analysis' }) })}</h1>
         <p className="page-subtitle">{t('risk_subtitle')}</p>
       </div>
 
