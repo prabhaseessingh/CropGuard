@@ -1,18 +1,17 @@
 import { calculateRecoverAll } from './residueCalculator.js';
 
 export const PRESENTATION_SCENARIOS = [
-  { id: 'cool-wet', temperature: 19, humidity: 92, soilMoisture: 84, topDisease: 'late_blight', topScore: 86, band: 'critical' },
-  { id: 'warm-humid', temperature: 27, humidity: 88, soilMoisture: 76, topDisease: 'early_blight', topScore: 78, band: 'high' },
-  { id: 'moderate-rain', temperature: 23, humidity: 86, soilMoisture: 68, topDisease: 'septoria_leaf_spot', topScore: 72, band: 'high' },
-  { id: 'hot-dry', temperature: 31, humidity: 48, soilMoisture: 32, topDisease: 'bacterial_spot', topScore: 42, band: 'moderate' },
+  { id: 'cool-wet', temperature: 19, humidity: 92, soilMoisture: 84, topDisease: 'rice_blast', topScore: 86, band: 'critical' },
+  { id: 'warm-humid', temperature: 27, humidity: 88, soilMoisture: 76, topDisease: 'bacterial_leaf_blight', topScore: 78, band: 'high' },
+  { id: 'moderate-rain', temperature: 23, humidity: 86, soilMoisture: 68, topDisease: 'brown_spot', topScore: 72, band: 'high' },
+  { id: 'hot-dry', temperature: 31, humidity: 48, soilMoisture: 32, topDisease: 'sheath_blight', topScore: 42, band: 'moderate' },
 ];
 
 export const PRESENTATION_RISK_SCORES = [
-  { disease: 'rice_blast', score: 68, band: 'high', explanation: 'This simulated example demonstrates how a high-risk rice result connects to the treatment lookup matrix.' },
-  { disease: 'late_blight', score: 86, band: 'critical', explanation: 'Cool temperature and high humidity are favorable for late blight.' },
-  { disease: 'early_blight', score: 78, band: 'high', explanation: 'Warm, humid conditions can increase early blight risk.' },
-  { disease: 'septoria_leaf_spot', score: 72, band: 'high', explanation: 'Repeated wet conditions can increase Septoria risk.' },
-  { disease: 'bacterial_spot', score: 42, band: 'moderate', explanation: 'Warm, wet splash events can increase bacterial spot risk.' },
+  { disease: 'rice_blast', score: 86, band: 'critical', explanation: 'Cool night temperatures, high morning humidity (>85%), and prolonged leaf wetness create critical conditions for rice blast.' },
+  { disease: 'bacterial_leaf_blight', score: 78, band: 'high', explanation: 'Warm temperatures with high humidity and rain splash promote bacterial leaf blight infection and dispersal.' },
+  { disease: 'brown_spot', score: 72, band: 'high', explanation: 'Persistent high relative humidity and overcast skies elevate brown spot fungal pressure.' },
+  { disease: 'sheath_blight', score: 42, band: 'moderate', explanation: 'Moderate temperatures and high relative humidity within dense crop canopies favor sheath blight development.' },
 ];
 
 function makeResidueLog({ farmId, id, crop, acreage, disposal, date }) {

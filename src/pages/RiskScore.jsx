@@ -1,6 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { addSensorData, clearSensorHistoryAndRiskScores, getSensorDataHistory, getPreference, getPresentationScenarios, saveRiskScores, setPreference } from '../db/indexedDB';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  addSensorData,
+  clearSensorHistoryAndRiskScores,
+  getCachedRiskScores,
+  getSensorDataHistory,
+  getPreference,
+  getPresentationScenarios,
+  savePresentationScenarios,
+  saveRiskScores,
+  setPreference,
+} from '../db/indexedDB';
 import { calculateAllRisks } from '../services/risk/riskEngine.js';
 import { RULES } from '../services/risk/riskRules.js';
 import { CONFIG } from '../services/risk/riskConfig.js';
@@ -8,38 +19,38 @@ import { getConditions } from '../services/risk/weatherService.js';
 import { toRiskScoreRecords } from '../services/risk/riskContract.js';
 import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
+import { PRESENTATION_RISK_SCORES, PRESENTATION_SCENARIOS } from '../services/presentationData';
 
-// Preserved exactly -- must match the ESP32 firmware's advertised service.
+// Preserved exactly -- must match the hardware sensor firmware's advertised service.
 const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
 const CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
 const SAMPLE_INTERVAL_MS = 72 * 60 * 1000; // 20 scheduled samples per day
+const DEFAULT_FARM_LOCATION = { lat: 29.9695, lon: 76.8783, name: 'Northern Agricultural Belt' };
 
 const BAND_COLOR = {
   low: 'var(--leaf)',
   moderate: 'var(--turmeric)',
-  high: 'var(--tomato)',
-  critical: 'var(--tomato)',
+  high: 'var(--red-status, var(--tomato, #dc2626))',
+  critical: 'var(--red-status, var(--tomato, #dc2626))',
 };
 
 const SENSOR_FIELDS = [
-  { key: 'rtc', label: 'RTC local time', unit: '' },
   { key: 'temperature', label: 'Air temperature', unit: '°C' },
   { key: 'humidity', label: 'Air humidity', unit: '%' },
-  { key: 'soil_moisture', label: 'Field soil moisture', unit: 'raw 0-4095' },
-  { key: 'rain_raw', label: 'Rain detection', unit: 'raw 0-4095' },
-  { key: 'leaf_wet_raw', label: 'Leaf wetness', unit: 'raw 0-4095' },
+  { key: 'soil_moisture', label: 'Soil moisture (raw)', unit: '' },
+  { key: 'rain_raw', label: 'Rain sensor (raw)', unit: '' },
+  { key: 'leaf_wet_raw', label: 'Leaf wetness (raw)', unit: '' },
   { key: 'flow_lpm', label: 'Water flow', unit: 'L/min' },
   { key: 'soil_temp_1', label: 'Field soil temperature', unit: '°C' },
   { key: 'soil_temp_2', label: 'Compost/soil temperature', unit: '°C' },
 ];
 
-// ── [A/B] Field condition toggle component ────────────────────────────────────
-// Renders three buttons: Yes / No / Not sure, for a boolean-or-null field.
+// Field condition toggle component (Yes / No / Not sure)
 function FieldConditionToggle({ label, hint, value, onChange }) {
   const opts = [
-    { v: true,  label: 'Yes' },
+    { v: true, label: 'Yes' },
     { v: false, label: 'No' },
-    { v: null,  label: 'Not sure' },
+    { v: null, label: 'Not sure' },
   ];
   return (
     <div style={{ marginTop: '0.75rem' }}>
@@ -73,75 +84,135 @@ function FieldConditionToggle({ label, hint, value, onChange }) {
 
 function RiskScore() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [riskScores, setRiskScores] = useState([]);
   const [expanded, setExpanded] = useState(null);
   const [sensorReading, setSensorReading] = useState(null);
   const [sensorConnected, setSensorConnected] = useState(false);
   const [statusText, setStatusText] = useState('');
-  const [riskStatus, setRiskStatus] = useState('Waiting for saved sensor readings.');
+  const [riskStatus, setRiskStatus] = useState('Initializing crop disease risk analysis...');
   const [riskNotes, setRiskNotes] = useState([]);
-  const [riskProvenance, setRiskProvenance] = useState({});
-  const [sensorDiagnostics, setSensorDiagnostics] = useState(null);
-  const [sensorExtras, setSensorExtras] = useState(null);
-  const [weatherAgeHours, setWeatherAgeHours] = useState(null);
-  const [showDevPanel, setShowDevPanel] = useState(false);   // [C] now wired to a real button
-  const [showSources, setShowSources] = useState(false);
-  const [weatherLocation, setWeatherLocation] = useState(null);
+  const [weatherLocation, setWeatherLocation] = useState(DEFAULT_FARM_LOCATION);
   const [locationStatus, setLocationStatus] = useState('');
-  // [A/B] Both boolean field conditions — standingWater existed, denseCanopy is new
+  const [presentationScenarios, setPresentationScenarios] = useState([]);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [hasAutoPromptedLoc, setHasAutoPromptedLoc] = useState(false);
+
+  // Hardware & Field condition state
+  const bleSessionRef = useRef(null);
+  const lastSensorSampleAtRef = useRef(0);
   const [standingWater, setStandingWater] = useState(null);
-  const [denseCanopy, setDenseCanopy] = useState(null);      // [A] NEW
+  const [denseCanopy, setDenseCanopy] = useState(null);
   const [fieldArea, setFieldArea] = useState('');
   const [fieldAreaUnit, setFieldAreaUnit] = useState('acres');
   const [irrigationSession, setIrrigationSession] = useState(null);
   const [irrigationDisplayTime, setIrrigationDisplayTime] = useState(() => Date.now());
-  const [presentationScenarios, setPresentationScenarios] = useState([]);
-  const bleSessionRef = useRef(null);
-  const lastSensorSampleAtRef = useRef(0);
+  const [sensorDiagnostics, setSensorDiagnostics] = useState(null);
+  const [sensorExtras, setSensorExtras] = useState(null);
+  const [weatherAgeHours, setWeatherAgeHours] = useState(null);
+  const [showDevPanel, setShowDevPanel] = useState(false);
+  const [showSources, setShowSources] = useState(false);
 
-  // [A/B] Save a field condition toggle to prefs and re-run risk.
+  // Highest risk disease for modal recommendation
+  const topDisease = riskScores && riskScores.length > 0
+    ? riskScores.reduce((max, r) => ((r.score ?? 0) > (max?.score ?? 0) ? r : max), riskScores[0])
+    : null;
+
+  // Save a field condition toggle to preferences and re-run risk
   async function setFieldCondition(key, setter, value) {
     setter(value);
     await setPreference(key, value);
     recalculateFromSensorHistory();
   }
 
+  // Auto prompt camera confirm modal on high risk detection
+  useEffect(() => {
+    if (riskScores && riskScores.length > 0) {
+      const dismissed = sessionStorage.getItem('cg_dismissed_detect_modal');
+      if (!dismissed) {
+        const timer = setTimeout(() => {
+          setShowConfirmModal(true);
+        }, 600);
+        return () => clearTimeout(timer);
+      }
+    }
+  }, [riskScores]);
+
   async function recalculateFromSensorHistory() {
+    let savedPresentationMode = false;
     try {
-      // [A] Load denseCanopy alongside the existing standingWater preference
-      const [savedRows, savedLocation, savedStandingWater, savedDenseCanopy] = await Promise.all([
+      const [
+        savedRows,
+        savedLocation,
+        savedStandingWater,
+        savedDenseCanopy,
+        prefPresentationMode,
+      ] = await Promise.all([
         getSensorDataHistory(),
         getPreference('riskWeatherLocation'),
         getPreference('riskStandingWater'),
-        getPreference('riskDenseCanopy'),   // [A] NEW
+        getPreference('riskDenseCanopy'),
+        getPreference('presentationMode'),
       ]);
       setStandingWater(typeof savedStandingWater === 'boolean' ? savedStandingWater : null);
-      setDenseCanopy(typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null);   // [A] NEW
+      setDenseCanopy(typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null);
+      savedPresentationMode = prefPresentationMode === true;
+
+      if (savedPresentationMode === true) {
+        let scenarios = await getPresentationScenarios();
+        if (!scenarios || scenarios.length === 0) {
+          scenarios = PRESENTATION_SCENARIOS;
+          await savePresentationScenarios(scenarios);
+        }
+        setPresentationScenarios(scenarios);
+        setRiskScores(PRESENTATION_RISK_SCORES);
+        setRiskStatus('Presentation Mode: simulated weather scenarios are active.');
+        setRiskNotes(['Using bundled demo weather conditions.', 'Disable Presentation Mode in Settings for live sensor and Open-Meteo data.']);
+        return;
+      }
+
+      setPresentationScenarios([]);
+      const activeLocation = (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon))
+        ? savedLocation
+        : DEFAULT_FARM_LOCATION;
+      setWeatherLocation(activeLocation);
+
       const sensorRows = savedRows.filter((row) => row.source !== 'presentation');
       const conditions = await getConditions({
-        lat: savedLocation?.lat,
-        lon: savedLocation?.lon,
+        lat: activeLocation.lat,
+        lon: activeLocation.lon,
         farm: {
           standingWater: typeof savedStandingWater === 'boolean' ? savedStandingWater : null,
-          denseCanopy:   typeof savedDenseCanopy   === 'boolean' ? savedDenseCanopy   : null,
+          denseCanopy: typeof savedDenseCanopy === 'boolean' ? savedDenseCanopy : null,
           irrigationDepthMm: (irrigationSession && irrigationSession.flowLitreSeconds > 0)
             ? (irrigationSession.flowLitreSeconds / (irrigationSession.area * (irrigationSession.unit === 'acres' ? 4046.8564224 : irrigationSession.unit === 'hectares' ? 10000 : 1)))
             : null,
         },
         sensorRows,
+        fetchImpl: fetch,
       });
+
+      setSensorDiagnostics(conditions.diagnostics?.sensor ?? null);
+      setSensorExtras(conditions.diagnostics?.sensor?.extras ?? null);
+      setWeatherAgeHours(conditions.diagnostics?.weather?.ageHours ?? null);
       setRiskNotes(conditions.notes);
-      setRiskProvenance(conditions.provenance ?? {});
-      setSensorDiagnostics(conditions.sensorDiagnostics || null);
-      setSensorExtras(conditions.extras || null);
-      setWeatherAgeHours(conditions.ageHours);
 
       if (!conditions.input) {
+        const cached = await getCachedRiskScores();
+        if (cached && cached.length > 0) {
+          setRiskScores(cached);
+          setRiskStatus(
+            conditions.status === 'sensor_required'
+              ? 'Showing previously computed risk scores. Connect to sensor node to fetch fresh telemetry.'
+              : 'Showing previously computed risk scores while offline.'
+          );
+          return;
+        }
         setRiskScores([]);
         setRiskStatus(
           conditions.status === 'sensor_required'
-            ? 'Connect to sensor node to fetch data. Local sensor readings are required to calculate crop risk.'
-            : 'Not enough recent sensor data to calculate risk yet. Connect to sensor node to fetch data.'
+            ? 'Micro-climate telemetry required. Connect to sensor node to fetch data.'
+            : t('risk_data_unavailable_body', { defaultValue: 'No micro-climate telemetry recorded yet. Connect a hardware sensor or check weather risk below.' })
         );
         return;
       }
@@ -149,10 +220,27 @@ function RiskScore() {
       const results = calculateAllRisks(conditions.input);
       setRiskScores(results);
       await saveRiskScores(toRiskScoreRecords(results));
-      setRiskStatus(`Risk calculated from saved readings. Weather status: ${conditions.status}.`);
+      const sourceDesc = conditions.status === 'live'
+        ? 'Live Open-Meteo weather combined with on-farm sensor readings'
+        : conditions.status === 'sensor_only'
+          ? 'Sensor observations only (offline mode)'
+          : conditions.status === 'weather_only'
+            ? 'Forecast weather data only'
+            : conditions.status === 'cached'
+              ? 'Saved forecast weather data'
+              : 'Computed conditions';
+      setRiskStatus(`Calculated from: ${sourceDesc}.`);
     } catch (error) {
-      setRiskScores([]);
-      setRiskStatus(error instanceof Error ? error.message : 'Risk calculation failed.');
+      console.error('Failed to recalculate risk scores from history:', error);
+      if (!savedPresentationMode) {
+        const cached = await getCachedRiskScores();
+        if (cached && cached.length > 0) {
+          setRiskScores(cached);
+          setRiskStatus('Showing previously cached disease risk evaluation.');
+          return;
+        }
+      }
+      setRiskStatus('Could not calculate disease risk. Check weather connection and sensor telemetry.');
     }
   }
 
@@ -160,18 +248,22 @@ function RiskScore() {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
     async function initialize() {
-      const [presentationMode, savedLocation, lastSampleAt] = await Promise.all([
-        getPreference('presentationMode'),
-        getPreference('riskWeatherLocation'),
-        getPreference('riskLastSensorSampleAt'),
-      ]);
-      lastSensorSampleAtRef.current = Number(lastSampleAt) || 0;
-      if (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon)) {
-        setWeatherLocation(savedLocation);
+      const savedLocation = await getPreference('riskWeatherLocation');
+      const effectiveLoc = (savedLocation && Number.isFinite(savedLocation.lat) && Number.isFinite(savedLocation.lon))
+        ? savedLocation
+        : DEFAULT_FARM_LOCATION;
+      setWeatherLocation(effectiveLoc);
+
+      if (!hasAutoPromptedLoc && (!savedLocation || !savedLocation.lat)) {
+        setHasAutoPromptedLoc(true);
+        fetchIpLocationFallback('auto-init');
       }
-      if (presentationMode) setPresentationScenarios(await getPresentationScenarios());
+
+      const savedSampleAt = Number(await getPreference('riskLastSensorSampleAt')) || 0;
+      lastSensorSampleAtRef.current = savedSampleAt;
       refresh();
     }
+
     initialize();
     window.addEventListener('sensorDataUpdated', refresh);
     const onVisibilityChange = () => {
@@ -187,6 +279,7 @@ function RiskScore() {
     const irrigationClock = window.setInterval(() => {
       if (document.visibilityState === 'visible') setIrrigationDisplayTime(Date.now());
     }, 1000);
+
     return () => {
       active = false;
       window.removeEventListener('sensorDataUpdated', refresh);
@@ -205,53 +298,89 @@ function RiskScore() {
     };
   }, []);
 
-  async function useDeviceLocationForWeather() {
+  async function fetchIpLocationFallback(reason = '') {
+    try {
+      setLocationStatus('Finding approximate regional location...');
+      const res = await fetch('https://ipapi.co/json/');
+      if (!res.ok) throw new Error('IP service unreachable');
+      const data = await res.json();
+      if (data && typeof data.latitude === 'number' && typeof data.longitude === 'number') {
+        const nextLoc = {
+          lat: Number(data.latitude.toFixed(4)),
+          lon: Number(data.longitude.toFixed(4)),
+          name: [data.city, data.region, data.country_name].filter(Boolean).join(', ') || 'Regional Field Location',
+        };
+        await setPreference('riskWeatherLocation', nextLoc);
+        setWeatherLocation(nextLoc);
+        setLocationStatus(`Regional location applied: ${nextLoc.name}`);
+        recalculateFromSensorHistory();
+        return;
+      }
+      throw new Error('Incomplete location payload');
+    } catch (err) {
+      console.warn('IP fallback failed:', err);
+      if (reason !== 'auto-init') {
+        const nextLoc = DEFAULT_FARM_LOCATION;
+        await setPreference('riskWeatherLocation', nextLoc);
+        setWeatherLocation(nextLoc);
+        setLocationStatus('Using Northern Agricultural Belt coordinates.');
+        recalculateFromSensorHistory();
+      } else {
+        setLocationStatus('');
+      }
+    }
+  }
+
+  async function fetchDeviceLocationForWeather() {
+    setLocationStatus('Requesting location permission...');
+
     if (!navigator.geolocation) {
-      setLocationStatus('This browser does not provide device location.');
+      await fetchIpLocationFallback('no-geolocation-api');
       return;
     }
 
-    setLocationStatus('Requesting location permission...');
-    navigator.geolocation.getCurrentPosition(async ({ coords }) => {
-      const location = { lat: coords.latitude, lon: coords.longitude };
-      try {
-        await setPreference('riskWeatherLocation', location);
-        setWeatherLocation(location);
-        setLocationStatus('Location saved. Use this only if the device is at the field you want weather for.');
-        await recalculateFromSensorHistory();
-      } catch (error) {
-        setLocationStatus(error instanceof Error ? error.message : 'Could not save the location.');
-      }
-    }, (error) => {
-      setLocationStatus(`Could not get device location: ${error.message}`);
-    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 });
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const lat = Number(position.coords.latitude.toFixed(4));
+        const lon = Number(position.coords.longitude.toFixed(4));
+        let name = `GPS ${lat}, ${lon}`;
+        try {
+          const revRes = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json`);
+          if (revRes.ok) {
+            const revData = await revRes.json();
+            name = revData.address?.village || revData.address?.town || revData.address?.city || revData.address?.county || revData.display_name?.split(',')[0] || name;
+          }
+        } catch { /* keep coordinate label */ }
+
+        const nextLoc = { lat, lon, name };
+        await setPreference('riskWeatherLocation', nextLoc);
+        setWeatherLocation(nextLoc);
+        setLocationStatus(`Location active: ${name}`);
+        recalculateFromSensorHistory();
+      },
+      async (error) => {
+        console.warn('GPS location declined or failed:', error);
+        await fetchIpLocationFallback(error.message);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 }
+    );
   }
 
   async function clearSavedSensorTestData() {
     const confirmed = window.confirm('Clear all locally saved sensor readings and their cached risk scores? This will not clear scans or other app data.');
     if (!confirmed) return;
     await clearSensorHistoryAndRiskScores();
-    setSensorReading(null);
-    setRiskScores([]);
-    setRiskNotes([]);
-    setRiskProvenance({});
-    setSensorDiagnostics(null);
-    setSensorExtras(null);
-    setWeatherAgeHours(null);
     lastSensorSampleAtRef.current = 0;
     await setPreference('riskLastSensorSampleAt', 0);
-    setRiskStatus('Saved sensor readings and cached risk scores were cleared.');
-    setStatusText('Sensor test history cleared.');
+    setSensorReading(null);
+    setStatusText('Saved sensor readings cleared.');
+    recalculateFromSensorHistory();
   }
 
   function startIrrigationSession() {
-    if (!sensorConnected) {
-      setStatusText('Connect the ESP32 notification stream before starting an irrigation measurement.');
-      return;
-    }
     const area = Number(fieldArea);
     if (!Number.isFinite(area) || area <= 0) {
-      setStatusText('Enter the area being irrigated before starting measurement.');
+      setStatusText('Enter a valid field area (> 0) to track irrigation.');
       return;
     }
     setIrrigationSession({ startedAt: Date.now(), flowLitreSeconds: 0, lastPacketAt: null, area, unit: fieldAreaUnit });
@@ -259,7 +388,7 @@ function RiskScore() {
   }
 
   function stopIrrigationSession() {
-    setIrrigationSession((session) => session ? { ...session, stoppedAt: Date.now() } : session);
+    setIrrigationSession((session) => (session ? { ...session, stoppedAt: Date.now() } : session));
     setStatusText('Irrigation measurement stopped. The total is an estimate from received flow samples.');
   }
 
@@ -306,34 +435,41 @@ function RiskScore() {
         setSensorConnected(false);
         setStatusText('Sensor disconnected. Reconnect to resume live readings.');
       };
+
       const onValue = async (event) => {
         try {
-          const payload = new TextDecoder('utf-8').decode(event.target.value).trim();
-          const reading = parseNodePayload(payload);
-          setSensorReading(reading);
+          const value = new TextDecoder().decode(event.target.value);
+          const parsed = parseNodePayload(value);
+          setSensorReading(parsed);
+
+          // Track irrigation flow volume if an irrigation session is currently running
+          if (parsed.flow_lpm != null && parsed.flow_lpm > 0) {
+            setIrrigationSession((session) => {
+              if (!session || session.stoppedAt) return session;
+              const now = Date.now();
+              const dt = session.lastPacketAt ? Math.min((now - session.lastPacketAt) / 1000, 30) : 5;
+              const addedLitres = (parsed.flow_lpm / 60) * dt;
+              return {
+                ...session,
+                flowLitreSeconds: session.flowLitreSeconds + addedLitres,
+                lastPacketAt: now,
+              };
+            });
+          }
+
           const now = Date.now();
-          setIrrigationSession((session) => {
-            if (!session || session.stoppedAt || !Number.isFinite(reading.flow_lpm) || reading.flow_lpm < 0) return session;
-            const previousPacketAt = session.lastPacketAt ?? now;
-            const elapsedSeconds = Math.min((now - previousPacketAt) / 1000, 10);
-            return {
-              ...session,
-              flowLitreSeconds: session.flowLitreSeconds + reading.flow_lpm * elapsedSeconds / 60,
-              lastPacketAt: now,
-            };
-          });
           if (now - lastSensorSampleAtRef.current >= SAMPLE_INTERVAL_MS) {
-            await addSensorData(reading);
-            await setPreference('riskLastSensorSampleAt', now);
             lastSensorSampleAtRef.current = now;
-            setStatusText('Live sensor stream active. Scheduled reading saved; risk/weather refresh is about every 72 minutes.');
-            window.dispatchEvent(new CustomEvent('sensorDataUpdated', { detail: reading }));
+            await addSensorData(parsed);
+            await setPreference('riskLastSensorSampleAt', now);
+            setStatusText(`Reading saved. Live stream active (${new Date().toLocaleTimeString()}).`);
           } else {
-            const minutes = Math.ceil((SAMPLE_INTERVAL_MS - (now - lastSensorSampleAtRef.current)) / 60000);
-            setStatusText(`Live sensor stream active. Showing current values; next history sample is due in about ${minutes} min.`);
+            const nextSampleInMinutes = Math.max(1, Math.round((SAMPLE_INTERVAL_MS - (now - lastSensorSampleAtRef.current)) / 60000));
+            setStatusText(`Live stream active. Next saved history point in ~ ${nextSampleInMinutes} min.`);
           }
         } catch (error) {
-          setStatusText(error instanceof Error ? `Sensor packet error: ${error.message}` : 'Could not parse the sensor packet.');
+          console.error('Failed to parse sensor characteristics value:', error);
+          setStatusText('Received a sensor packet that could not be read.');
         }
       };
 
@@ -342,14 +478,12 @@ function RiskScore() {
       bleSessionRef.current = { device, characteristic, onValue, onDisconnect };
       await characteristic.startNotifications();
       setSensorConnected(true);
-      setStatusText('Connected. Waiting for the ESP32 notification stream...');
+      setStatusText('Connected. Waiting for the sensor hardware notification stream...');
     } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (
-        (error instanceof DOMException && error.name === 'NotFoundError')
-        || message.toLowerCase().includes('cancelled the requestdevice() chooser')
-      ) {
-        setStatusText('No sensor was selected. Press the button again and choose your ESP32 from the Bluetooth list.');
+      console.error('Failed to connect to sensor node:', error);
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes('User cancelled')) {
+        setStatusText('Connection cancelled. Select your CropGuard sensor when prompted.');
       } else {
         setStatusText(message || 'Could not read the sensor message.');
       }
@@ -360,373 +494,524 @@ function RiskScore() {
   };
 
   return (
-    <div className="page page-enter">
-      <h1>{t('risk_title')}</h1>
-      <p className="page-subtitle">{t('risk_subtitle')}</p>
-
-      <div className="card">
-        <div className="card-label">Weather location</div>
-        <p className="settings-note">
-          Open-Meteo needs coordinates. Only set these when this device is at the field you want to check.
-          {weatherLocation && ` Saved: ${weatherLocation.lat.toFixed(4)}, ${weatherLocation.lon.toFixed(4)}.`}
-        </p>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <button className="btn btn-secondary" type="button" onClick={useDeviceLocationForWeather}>
-            Use this device's location
-          </button>
-          <button type="button" className="text-button" style={{ fontSize: '0.78rem' }} onClick={() => setShowSources(true)}>
-            <Icon name="info" size={15} /> Scientific Sources
-          </button>
-        </div>
-        {locationStatus && <p role="status" className="settings-note">{locationStatus}</p>}
+    <div className="page-container">
+      <div className="page-header">
+        <h1 className="page-title">{t('risk_analysis')}</h1>
+        <p className="page-subtitle">{t('risk_subtitle')}</p>
       </div>
 
-      {/* [A/B] Field conditions card — standingWater toggle now visible, denseCanopy added */}
-      <div className="card">
-        <div className="card-label">Field conditions</div>
-        <p className="settings-note">
-          These yes/no questions feed directly into the risk scores for Downy Mildew and Sheath Blight.
-          Set them once and they are remembered until you change them.
+      {/* 1. Disease Outbreak Risks (Farmer priority #1) */}
+      {riskScores.length === 0 && (
+        <div className="card" style={{ textAlign: 'center', padding: '1.5rem 1rem', marginTop: '1rem' }}>
+          <div style={{ color: 'var(--ink-muted)', marginBottom: '0.8rem' }}>
+            <Icon name="sensor" size={42} />
+          </div>
+          <div style={{ fontWeight: 600, fontSize: '1.05rem', marginBottom: '0.4rem', color: 'var(--ink)' }}>
+            {t('risk_data_unavailable_title', { defaultValue: 'Micro-climate Telemetry Required' })}
+          </div>
+          <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', maxWidth: '420px', margin: '0 auto 1rem', lineHeight: 1.5 }}>
+            {riskStatus}
+          </p>
+          <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={connectToNode}
+              disabled={sensorConnected}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
+            >
+              <Icon name="sensor" size={18} />
+              {sensorConnected ? t('sensor_stream_active', { defaultValue: 'Sensor Stream Active' }) : t('connect_sensor_node_cta', { defaultValue: 'Connect to Sensor Node' })}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={fetchDeviceLocationForWeather}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
+            >
+              <Icon name="location" size={18} />
+              {t('use_device_location', { defaultValue: 'Update Weather GPS' })}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {riskScores.length > 0 && (
+        <div style={{ marginTop: '0.5rem' }}>
+          <p style={{ fontSize: '0.84rem', color: 'var(--ink-muted)', marginBottom: '0.6rem' }}>
+            {riskStatus}
+          </p>
+          {riskNotes && riskNotes.length > 0 && (
+            <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', marginBottom: '0.6rem' }}>
+              {riskNotes.join(' • ')}
+            </div>
+          )}
+
+          <div className="risk-score-list" style={{ display: 'grid', gap: '0.75rem' }}>
+            {riskScores.map((r) => {
+              const diseaseKey = `disease_${r.disease}`;
+              const isExpanded = expanded === r.disease;
+              const bandColor = BAND_COLOR[r.band] || 'var(--ink-muted)';
+
+              return (
+                <div
+                  key={r.disease}
+                  className="card"
+                  style={{
+                    borderLeft: `4px solid ${bandColor}`,
+                    padding: '1rem',
+                    transition: 'box-shadow 0.15s ease',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => setExpanded(isExpanded ? null : r.disease)}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: '0.98rem' }}>
+                        {t(diseaseKey, { defaultValue: r.disease })}
+                      </div>
+                      <span
+                        className="badge"
+                        style={{
+                          backgroundColor: bandColor,
+                          color: '#fff',
+                          marginTop: '0.25rem',
+                          display: 'inline-block',
+                          fontSize: '0.75rem',
+                        }}
+                      >
+                        {r.score == null ? 'INSUFFICIENT DATA' : `${r.band.toUpperCase()} (${r.score}/100)`}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <Link
+                        to="/prevention"
+                        className="btn btn-secondary btn-sm"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
+                      >
+                        {t('view_remedies', { defaultValue: 'Remedies' })}
+                      </Link>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        aria-label="Toggle details"
+                        style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}
+                      >
+                        <Icon name={isExpanded ? 'chevron-up' : 'chevron-down'} size={18} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color, #e5e7eb)' }}>
+                      <p style={{ fontSize: '0.83rem', color: 'var(--ink-muted)', margin: '0 0 0.5rem 0' }}>
+                        {r.explanation || 'Calculated from on-farm sensor readings and forecast weather indicators.'}
+                      </p>
+
+                      {r.factors && r.factors.length > 0 && (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.5rem', marginTop: '0.5rem' }}>
+                          {r.factors.map((f, i) => (
+                            <div
+                              key={i}
+                              style={{
+                                background: 'var(--surface-sunken, #f9fafb)',
+                                padding: '0.5rem',
+                                borderRadius: '6px',
+                                fontSize: '0.78rem',
+                              }}
+                            >
+                              <div style={{ color: 'var(--ink-muted)' }}>{f.name}</div>
+                              <div style={{ fontWeight: 600, marginTop: '2px' }}>{f.value}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 2. Weather & Field Location */}
+      <div className="card" style={{ marginTop: '1.25rem' }}>
+        <div className="card-label">{t('weather_field_location', { defaultValue: 'Weather & Field Location' })}</div>
+        <p style={{ fontSize: '0.86rem', color: 'var(--ink-muted)', margin: '0.2rem 0 0.6rem 0' }}>
+          Open-Meteo fetches 6-day weather forecasts using your farm coordinates to predict micro-climate changes.
         </p>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <strong>{weatherLocation?.name || 'Northern Agricultural Belt'}</strong>
+            <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+              Lat: {weatherLocation?.lat ?? DEFAULT_FARM_LOCATION.lat}, Lon: {weatherLocation?.lon ?? DEFAULT_FARM_LOCATION.lon}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={fetchDeviceLocationForWeather}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+          >
+            <Icon name="location" size={15} />
+            {t('use_device_location', { defaultValue: 'Detect Location' })}
+          </button>
+        </div>
+        {locationStatus && (
+          <div style={{ fontSize: '0.8rem', color: 'var(--leaf)', marginTop: '0.4rem' }}>
+            {locationStatus}
+          </div>
+        )}
+      </div>
+
+      {/* 3. Sensor Hardware Node */}
+      <div className="card" style={{ marginTop: '1rem' }}>
+        <div className="card-label">{t('connect_sensor')}</div>
+        <p style={{ fontSize: '0.86rem', color: 'var(--ink-muted)', margin: '0.2rem 0 0.6rem 0' }}>
+          Connect via Web Bluetooth to pair with your on-farm ESP32 sensor node and stream live telemetry.
+        </p>
+
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.8rem' }}>
+          <button
+            className={`btn ${sensorConnected ? 'btn-secondary' : 'btn-primary'}`}
+            type="button"
+            onClick={connectToNode}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+          >
+            <Icon name="sensor" size={17} />
+            {sensorConnected ? t('sensor_stream_active', { defaultValue: 'Disconnect Sensor Node' }) : t('connect_sensor_node_cta', { defaultValue: 'Connect Sensor Node' })}
+          </button>
+
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={clearSavedSensorTestData}
+            style={{ fontSize: '0.82rem' }}
+          >
+            Clear Local Readings
+          </button>
+        </div>
+
+        {statusText && (
+          <div style={{ fontSize: '0.83rem', color: 'var(--ink-muted)', margin: '0.4rem 0' }}>
+            {statusText}
+          </div>
+        )}
+
+        {sensorReading && (
+          <div style={{ marginTop: '0.8rem' }}>
+            <div style={{ fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.4rem' }}>
+              Live Telemetry Packet ({sensorReading.rtc || new Date().toLocaleTimeString()}):
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '0.4rem' }}>
+              {SENSOR_FIELDS.map(({ key, label, unit }) => (
+                <div
+                  key={key}
+                  style={{
+                    background: 'var(--surface-sunken, #f9fafb)',
+                    padding: '0.45rem',
+                    borderRadius: '6px',
+                    fontSize: '0.78rem',
+                  }}
+                >
+                  <div style={{ color: 'var(--ink-muted)' }}>{label}</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>
+                    {sensorReading[key] != null ? `${sensorReading[key]} ${unit}` : 'N/A'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Compost Pathogen Hygiene status card */}
+        {sensorExtras?.compostSanitized != null && (
+          <div
+            className="card"
+            style={{
+              marginTop: '0.8rem',
+              borderLeft: sensorExtras.compostSanitized ? '4px solid var(--leaf)' : '4px solid var(--turmeric)',
+              background: 'var(--surface-sunken, #f9fafb)',
+              padding: '0.75rem',
+            }}
+          >
+            <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>Compost Pathogen Hygiene</div>
+            <p style={{ margin: '0.3rem 0', fontSize: '0.83rem', lineHeight: 1.4 }}>
+              {sensorExtras.compostSanitized
+                ? '✅ Thermophilic sanitation threshold reached (≥ 55 °C). Crop residue compost is pathogen-safe for field application.'
+                : '⚠️ Compost pile is below 55 °C. Pathogens (e.g. Rhizoctonia sclerotia) may survive. Avoid applying to active fields.'}
+            </p>
+            <div style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
+              Current Compost Probe: {sensorReading?.soil_temp_2 != null ? `${sensorReading.soil_temp_2} °C` : 'N/A'} (Sanitizing threshold: 55 °C)
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 4. Field Conditions & Irrigation Tracking */}
+      <div className="card" style={{ marginTop: '1rem' }}>
+        <div className="card-label">Field Observation Conditions</div>
+        <p style={{ fontSize: '0.83rem', color: 'var(--ink-muted)', margin: '0.2rem 0 0.6rem 0' }}>
+          Crop canopy density and water stagnation adjust Sheath Blight and Downy Mildew transmission models.
+        </p>
+
         <FieldConditionToggle
-          label="Is there standing water or waterlogging in the field?"
-          hint="Affects Downy Mildew risk. A waterlogged field can raise the score significantly."
-          value={standingWater}
-          onChange={(v) => setFieldCondition('riskStandingWater', setStandingWater, v)}
-        />
-        <FieldConditionToggle
-          label="Is the canopy dense or the crop closely spaced?"
-          hint="Affects Sheath Blight risk. Dense canopy traps moisture and encourages the fungus."
+          label="Dense Crop Canopy"
+          hint="Leaves touching across rows, shading soil and trapping humidity."
           value={denseCanopy}
           onChange={(v) => setFieldCondition('riskDenseCanopy', setDenseCanopy, v)}
         />
-      </div>
 
-      <div className="card">
-        <div className="card-label">Irrigation measurement</div>
-        <p className="settings-note">Measure pump flow separately from rainfall. The rain plate is raw ADC and is not millimetres. Irrigation depth estimate = measured litres ÷ irrigated area (1 L/m² = 1 mm).</p>
-        <label className="settings-note" htmlFor="irrigation-area">Area irrigated</label>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <input id="irrigation-area" type="number" min="0.01" step="any" value={fieldArea} onChange={(event) => setFieldArea(event.target.value)} placeholder="Enter area" />
-          <select value={fieldAreaUnit} onChange={(event) => setFieldAreaUnit(event.target.value)} aria-label="Area unit">
-            <option value="acres">acres</option>
-            <option value="hectares">hectares</option>
-            <option value="m2">m²</option>
-          </select>
-        </div>
-        <button className="btn btn-secondary" type="button" onClick={irrigationSession && !irrigationSession.stoppedAt ? stopIrrigationSession : startIrrigationSession} disabled={!sensorConnected} style={{ width: '100%', marginTop: '0.6rem' }}>
-          {irrigationSession && !irrigationSession.stoppedAt ? 'Stop irrigation measurement' : 'Start irrigation measurement'}
-        </button>
-        {irrigationSession && (() => {
-          const areaM2 = irrigationSession.area * (irrigationSession.unit === 'acres' ? 4046.8564224 : irrigationSession.unit === 'hectares' ? 10000 : 1);
-          const litres = irrigationSession.flowLitreSeconds;
-          const depthMm = areaM2 > 0 ? litres / areaM2 : 0;
-          return <p className="settings-note" role="status">Estimated measured flow: {litres.toFixed(2)} L; applied depth: {depthMm.toFixed(3)} mm over the entered area. Combined with rainfall into total crop water input. Duration: {Math.round(((irrigationSession.stoppedAt || irrigationDisplayTime) - irrigationSession.startedAt) / 60000)} min.</p>;
-        })()}
-      </div>
+        <FieldConditionToggle
+          label="Standing Water in Field"
+          hint="Continuous standing water layer present in the paddy block."
+          value={standingWater}
+          onChange={(v) => setFieldCondition('riskStandingWater', setStandingWater, v)}
+        />
 
-      <div className="card">
-        <div className="card-label">Compost Pathogen Hygiene (Crop Residue Recycling)</div>
-        <p className="settings-note">
-          Rice straw can harbor overwintering sheath blight sclerotia and blast spores. Pathogen eradication requires sustained thermophilic temperatures (≥ 55°C).
-        </p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
-          <span style={{
-            padding: '0.3rem 0.65rem', borderRadius: '0.3rem', fontSize: '0.82rem', fontWeight: 700,
-            background: sensorExtras?.compostSanitized ? '#e6f4ea' : '#fde7e7',
-            color: sensorExtras?.compostSanitized ? '#1b5e20' : '#b71c1c',
-          }}>
-            {sensorExtras?.compostSanitized ? '✓ Sanitized (≥ 55°C reached)' : '⚠ Incomplete Sanitization (< 55°C)'}
+        {/* Irrigation volume measurement session */}
+        <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-color, #e5e7eb)' }}>
+          <span style={{ fontSize: '0.85rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>
+            Measure Irrigation Run (Flow Meter)
           </span>
-          <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-            72h Peak: {sensorExtras?.compostTempMax72hC !== null && sensorExtras?.compostTempMax72hC !== undefined ? `${sensorExtras.compostTempMax72hC.toFixed(1)}°C` : 'Awaiting sensor'}
-            {sensorExtras?.compostTempC !== null && sensorExtras?.compostTempC !== undefined && ` · Current: ${sensorExtras.compostTempC.toFixed(1)}°C`}
-          </span>
+          <p style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', marginBottom: '0.5rem' }}>
+            Flow samples from the sensor will calculate equivalent irrigation water depth (mm) added to rainfall.
+          </p>
+          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              type="number"
+              placeholder="Field area"
+              value={fieldArea}
+              onChange={(e) => setFieldArea(e.target.value)}
+              disabled={Boolean(irrigationSession && !irrigationSession.stoppedAt)}
+              style={{ width: '110px', padding: '0.35rem 0.5rem', fontSize: '0.82rem', borderRadius: '4px', border: '1px solid var(--border-color, #d1d5db)' }}
+            />
+            <select
+              value={fieldAreaUnit}
+              onChange={(e) => setFieldAreaUnit(e.target.value)}
+              disabled={Boolean(irrigationSession && !irrigationSession.stoppedAt)}
+              style={{ padding: '0.35rem 0.5rem', fontSize: '0.82rem', borderRadius: '4px', border: '1px solid var(--border-color, #d1d5db)' }}
+            >
+              <option value="acres">Acres</option>
+              <option value="hectares">Hectares</option>
+              <option value="m2">m²</option>
+            </select>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={irrigationSession && !irrigationSession.stoppedAt ? stopIrrigationSession : startIrrigationSession}
+              style={{ fontSize: '0.82rem', padding: '0.35rem 0.6rem' }}
+            >
+              {irrigationSession && !irrigationSession.stoppedAt ? 'Stop Irrigation' : 'Start Irrigation'}
+            </button>
+          </div>
+          {irrigationSession && (() => {
+            const areaM2 = irrigationSession.area * (irrigationSession.unit === 'acres' ? 4046.8564224 : irrigationSession.unit === 'hectares' ? 10000 : 1);
+            const litres = irrigationSession.flowLitreSeconds;
+            const mm = areaM2 > 0 ? (litres / areaM2).toFixed(2) : '0.00';
+            const elapsedSec = Math.max(0, Math.round(((irrigationSession.stoppedAt || irrigationDisplayTime) - irrigationSession.startedAt) / 1000));
+            return (
+              <div style={{ fontSize: '0.8rem', color: 'var(--leaf)', marginTop: '0.4rem' }}>
+                Estimated measured flow: {litres.toFixed(1)} L (~{mm} mm depth applied, elapsed {elapsedSec}s)
+              </div>
+            );
+          })()}
         </div>
-        <p className="settings-note" style={{ marginTop: '0.4rem', fontSize: '0.78rem' }}>
-          {sensorExtras?.compostSanitized
-            ? 'Safe for field recycling. Pathogenic sclerotia and fungal spores in composted straw have been thermally inactivated.'
-            : 'Caution: If this compost contains diseased rice straw, apply to fields only after the core pile reaches ≥ 55°C to prevent re-inoculation.'}
-        </p>
       </div>
 
+      {/* 5. Presentation Readings (if demo mode enabled) */}
       {presentationScenarios.length > 0 && (
-        <div className="card presentation-table-card">
+        <div className="card presentation-table-card" style={{ marginTop: '1rem' }}>
           <div className="card-label">{t('presentation_readings')}</div>
+          <p className="card-caption">{t('presentation_readings_sub')}</p>
           <div className="presentation-table-wrap">
             <table className="presentation-table">
-              <thead><tr><th>{t('condition')}</th><th>{t('sensor_temp')}</th><th>{t('sensor_humidity')}</th><th>{t('sensor_moisture')}</th><th>{t('risk')}</th></tr></thead>
-              <tbody>{presentationScenarios.map((scenario) => <tr key={scenario.id}>
-                <td>{t(`condition_${scenario.id}`, { defaultValue: scenario.id })}</td><td>{scenario.temperature}°C</td><td>{scenario.humidity}%</td><td>{scenario.soilMoisture}%</td><td><strong>{scenario.topScore}/100</strong><br /><small>{t(`disease_${scenario.topDisease}`, { defaultValue: scenario.topDisease })}</small></td>
-              </tr>)}</tbody>
+              <thead>
+                <tr>
+                  <th>{t('table_scenario')}</th>
+                  <th>{t('table_temp')}</th>
+                  <th>{t('table_humidity')}</th>
+                  <th>{t('table_soil_moisture')}</th>
+                  <th>{t('table_top_risk')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {presentationScenarios.map((scenario) => (
+                  <tr key={scenario.id}>
+                    <td>{t(`condition_${scenario.id}`, { defaultValue: scenario.id })}</td>
+                    <td>{scenario.temperature}°C</td>
+                    <td>{scenario.humidity}%</td>
+                    <td>{scenario.soilMoisture}%</td>
+                    <td>
+                      <strong>{scenario.topScore}/100</strong>
+                      <br />
+                      <small>{t(`disease_${scenario.topDisease}`, { defaultValue: scenario.topDisease })}</small>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
             </table>
           </div>
         </div>
       )}
 
-      {riskScores.length === 0 && (
-        <div className="empty-state" style={{ padding: '1.75rem 1rem', textAlign: 'center' }}>
-          <Icon name="sensor" className="empty-icon" size={38} />
-          <p style={{ fontWeight: 600, margin: '0.6rem 0 0.25rem', color: 'var(--ink)' }}>{riskStatus}</p>
-          <p className="settings-note" style={{ maxWidth: '24rem', margin: '0 auto 1.1rem' }}>
-            CropGuard calculates disease risk from on-field hardware sensors. Connect your ESP32 node to fetch fresh temperature, humidity, and leaf wetness readings.
-          </p>
-          <button className="btn btn-secondary" type="button" onClick={connectToNode} style={{ margin: '0 auto' }}>
-            <Icon name="sensor" size={19} /> {sensorConnected ? 'Sensor stream active' : 'Connect to sensor node to fetch data'}
-          </button>
+      {/* 6. Sequential Next Step Banner: DETECT -> PREDICT */}
+      <div className="next-step-card">
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_predict_title', { defaultValue: 'Confirm with Leaf Photo (PREDICT)' })}
         </div>
-      )}
-
-      {riskNotes.length > 0 && (
-        <div className="quality-warning" role="status">
-          {riskNotes.map((note) => <p key={note}>{note}</p>)}
+        <div className="next-step-desc">
+          {t('next_to_predict_desc', { defaultValue: 'Take or upload a close-up photo of the suspected rice leaf. The offline vision AI model will confirm disease presence.' })}
         </div>
-      )}
-
-      <p className="settings-note">{riskStatus}</p>
-
-      {/* [D] Inline provenance dump REMOVED — now lives in the dev panel below */}
-
-      {riskScores.map((r) => (
-        <div key={r.disease} className="disease-row">
-          <button
-            className="disease-row-toggle"
-            type="button"
-            aria-expanded={expanded === r.disease}
-            onClick={() => setExpanded(expanded === r.disease ? null : r.disease)}
-          >
-          <div className="disease-row-head">
-            <span className="disease-name">{t(`disease_${r.disease}`, { defaultValue: r.disease })}</span>
-            <span
-              className="disease-score-badge"
-              style={{ background: `${BAND_COLOR[r.band] || 'var(--ink-muted)'}22`, color: BAND_COLOR[r.band] || 'var(--ink-muted)' }}
-            >
-              {r.score == null ? 'No score' : `${r.score}/100`}
-            </span>
-          </div>
-          </button>
-          <p className="settings-note">
-            Confidence: {r.confidence}. Band: {r.band || 'not available'}.
-            {r.missingInputs?.length > 0 && ` Missing: ${r.missingInputs.join(', ')}.`}
-          </p>
-          {expanded === r.disease && (
-            <div className="disease-why">{t(`risk_explanation_${r.disease}`, { defaultValue: r.explanation })}</div>
-          )}
-        </div>
-      ))}
-
-      <div className="card" style={{ marginTop: '1rem' }}>
-        <div className="card-label">{t('connect_sensor')}</div>
-        <button className="btn btn-secondary" style={{ width: '100%', marginTop: '0.5rem' }} onClick={connectToNode}>
-          <Icon name="sensor" size={19} /> {sensorConnected ? 'Stop sensor stream' : t('connect_sensor')}
-        </button>
-        {statusText && <p style={{ marginTop: '0.5rem', fontSize: '0.85rem', color: 'var(--ink-muted)' }}>{statusText}</p>}
-
-        {sensorReading && (
-          <dl className="sensor-reading-list" aria-label="Received sensor values">
-            {SENSOR_FIELDS.map(({ key, label, unit }) => (
-              <div key={key} className="sensor-reading-row">
-                <dt>{label}</dt>
-                <dd>{sensorReading[key] === null ? 'Missing (nan)' : `${sensorReading[key]} ${unit}`}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        <button className="btn btn-secondary" type="button" onClick={clearSavedSensorTestData} style={{ width: '100%', marginTop: '0.75rem' }}>
-          Clear saved sensor test data
-        </button>
+        <Link to="/camera" className="next-step-btn">
+          <Icon name="camera" size={19} /> {t('proceed_to_step_2', { defaultValue: 'Confirm with Leaf Photo →' })}
+        </Link>
       </div>
 
-      {/* [C] Dev Info panel — button + collapsible panel */}
+      {/* 7. Collapsible Dev & Agronomic References Panel */}
       <div className="card" style={{ marginTop: '1rem' }}>
         <button
           type="button"
-          className="text-button"
-          style={{ fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
-          onClick={() => setShowDevPanel((v) => !v)}
-          aria-expanded={showDevPanel}
+          className="btn btn-secondary btn-sm"
+          onClick={() => setShowDevPanel((s) => !s)}
+          style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
         >
-          <Icon name="info" size={15} />
-          {showDevPanel ? '▲ Hide sensor & data diagnostics' : '▼ Show sensor & data diagnostics'}
+          <span>Diagnostic Telemetry & Science Reference</span>
+          <Icon name={showDevPanel ? 'chevron-up' : 'chevron-down'} size={16} />
         </button>
 
         {showDevPanel && (
-          <div style={{ marginTop: '0.75rem', fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
-
-            {/* Weather data source + age */}
-            <p style={{ margin: '0.25rem 0', fontWeight: 600 }}>Weather data</p>
-            <p style={{ margin: '0.1rem 0' }}>
-              Status: <strong>{riskStatus}</strong>
-              {weatherAgeHours !== null && ` · Weather data age: ${weatherAgeHours} h`}
+          <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color, #e5e7eb)', fontSize: '0.82rem' }}>
+            <div style={{ fontWeight: 600, marginBottom: '0.3rem' }}>Sensor Health & Diagnostic State:</div>
+            <p style={{ color: 'var(--ink-muted)', margin: '0 0 0.5rem 0' }}>
+              Freshness window: &le; 6h. Stale cache limit: 24h. Weather age: {weatherAgeHours != null ? `${weatherAgeHours}h` : 'N/A'}.
             </p>
-            {weatherLocation && (
-              <p style={{ margin: '0.1rem 0' }}>
-                Location: {weatherLocation.lat.toFixed(5)}, {weatherLocation.lon.toFixed(5)}
-              </p>
-            )}
-
-            {/* Provenance table — where each input came from */}
-            {Object.keys(riskProvenance).length > 0 && (
-              <>
-                <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>Input provenance (per feature)</p>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left', paddingBottom: '0.2rem', borderBottom: '1px solid var(--ink-muted)' }}>Feature</th>
-                      <th style={{ textAlign: 'left', paddingBottom: '0.2rem', borderBottom: '1px solid var(--ink-muted)' }}>Source</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(riskProvenance).map(([feature, source]) => (
-                      <tr key={feature}>
-                        <td style={{ padding: '0.15rem 0.5rem 0.15rem 0', fontFamily: 'monospace' }}>{feature}</td>
-                        <td style={{ padding: '0.15rem 0' }}>
-                          <span style={{
-                            display: 'inline-block', padding: '0.1rem 0.4rem', borderRadius: '0.25rem', fontSize: '0.75rem',
-                            background: source === 'sensor' ? '#e6f4ea' : source === 'api' ? '#e8f0fe' : source === 'blend' ? '#fef9e7' : '#f5f5f5',
-                            color: source === 'sensor' ? '#1b5e20' : source === 'api' ? '#1a3a8c' : source === 'blend' ? '#795a00' : 'var(--ink-muted)',
-                          }}>
-                            {source ?? 'missing'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
-
-            {/* ESP32 sensor diagnostics */}
             {sensorDiagnostics && (
-              <>
-                <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>ESP32 sensor diagnostics</p>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                  <tbody>
-                    {[
-                      ['Total rows in history', sensorDiagnostics.totalRows],
-                      ['Recent rows (within lookback)', sensorDiagnostics.recentRows],
-                      ['Rows with valid temperature', sensorDiagnostics.temperatureRows],
-                      ['Rows with valid humidity', sensorDiagnostics.humidityRows],
-                      ['Rows with valid leaf wetness', sensorDiagnostics.leafWetnessRows],
-                      ['Distinct leaf-wetness hours observed', sensorDiagnostics.leafWetnessObservedHours],
-                      ['Rows where RTC time was trusted', sensorDiagnostics.rtcTrustedRows],
-                      ['Rows where phone time was used instead', sensorDiagnostics.rtcFallbackRows],
-                    ].map(([label, val]) => (
-                      <tr key={label}>
-                        <td style={{ padding: '0.15rem 0.5rem 0.15rem 0', color: 'var(--ink-muted)' }}>{label}</td>
-                        <td style={{ padding: '0.15rem 0', fontFamily: 'monospace' }}>{val ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
+              <div style={{ background: 'var(--surface-sunken, #f9fafb)', padding: '0.5rem', borderRadius: '4px', marginBottom: '0.6rem' }}>
+                <div>Total rows: {sensorDiagnostics.totalRows} | Usable rows: {sensorDiagnostics.usableRows}</div>
+                <div>Status: {sensorDiagnostics.usable ? '✅ Telemetry Qualified' : '❌ Telemetry Incomplete'}</div>
+              </div>
             )}
 
-            {/* Sensor extras (non-scoring channels) */}
-            {sensorExtras && (
-              <>
-                <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>Sensor extras (not used in scoring)</p>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
-                  <tbody>
-                    {[
-                      ['Field soil temperature (24 h mean)', sensorExtras.soilTempC !== null ? `${sensorExtras.soilTempC?.toFixed(1)} °C` : null],
-                      ['Compost temperature (latest)', sensorExtras.compostTempC !== null ? `${sensorExtras.compostTempC?.toFixed(1)} °C` : null],
-                      ['Compost temperature (72 h max)', sensorExtras.compostTempMax72hC !== null ? `${sensorExtras.compostTempMax72hC?.toFixed(1)} °C` : null],
-                      ['Water flow (latest)', sensorExtras.waterFlowLitresPerMinute !== null ? `${sensorExtras.waterFlowLitresPerMinute?.toFixed(2)} L/min` : null],
-                    ].map(([label, val]) => (
-                      <tr key={label}>
-                        <td style={{ padding: '0.15rem 0.5rem 0.15rem 0', color: 'var(--ink-muted)' }}>{label}</td>
-                        <td style={{ padding: '0.15rem 0', fontFamily: 'monospace' }}>{val ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowSources((s) => !s)}
+              style={{ marginTop: '0.4rem', fontSize: '0.78rem' }}
+            >
+              {showSources ? 'Hide Scientific Citations' : 'View Scientific Citations & Model Gates'}
+            </button>
 
-            {/* Field conditions summary */}
-            <p style={{ margin: '0.75rem 0 0.25rem', fontWeight: 600 }}>Field conditions (current saved values)</p>
-            <p style={{ margin: '0.1rem 0' }}>
-              Standing water: <strong>{standingWater === null ? 'Not set' : standingWater ? 'Yes' : 'No'}</strong>
-              {' · '}
-              Dense canopy: <strong>{denseCanopy === null ? 'Not set' : denseCanopy ? 'Yes' : 'No'}</strong>
-            </p>
-            <p style={{ margin: '0.4rem 0 0', fontSize: '0.75rem' }}>
-              DHT11 RH trust ceiling: {CONFIG.sensor.rhTrustCeilingPct}% — readings at or above this are replaced by API values (DHT11 is not specified above ~80% RH).
-            </p>
+            {showSources && (
+              <div style={{ marginTop: '0.6rem', padding: '0.6rem', background: 'var(--surface-sunken, #f9fafb)', borderRadius: '6px' }}>
+                <div style={{ fontWeight: 600 }}>Scientific Basis:</div>
+                <ul style={{ paddingLeft: '1.2rem', margin: '0.3rem 0', lineHeight: 1.5 }}>
+                  <li><strong>Kim et al. (2020) EPIRICE:</strong> Leaf wetness duration & dew hours are primary drivers for Rice Blast.</li>
+                  <li><strong>TNAU Agritech:</strong> Sheath Blight threshold requires 28-32 °C with sustained canopy humidity.</li>
+                  <li><strong>US EPA & ICAR:</strong> Thermophilic composting (&ge; 55 °C) thermally eradicates fungal resting structures.</li>
+                  <li><strong>Moisture Gating:</strong> Fungal spore germination is inhibited when morning RH is below pathogen gate, capping scores &le; 29.</li>
+                </ul>
+                <div style={{ fontWeight: 600, marginTop: '0.5rem', marginBottom: '0.3rem' }}>Disease Evidence Ratings:</div>
+                {CONFIG.enabledDiseases.map((disease) => (
+                  <details key={disease} style={{ margin: '0.3rem 0' }}>
+                    <summary>{t(`disease_${disease}`, { defaultValue: disease })} — evidence: {RULES[disease]?.evidence ?? 'not rated'}</summary>
+                    <ul style={{ marginTop: '0.2rem', paddingLeft: '1.2rem' }}>
+                      {(RULES[disease]?.sources ?? []).map((source) => <li key={source}>{source}</li>)}
+                    </ul>
+                  </details>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* [E] Scientific Sources modal — expanded with formula explanation + proper citations */}
-      {showSources && (
-        <div role="dialog" aria-modal="true" aria-labelledby="risk-sources-title" onClick={() => setShowSources(false)} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <section className="card" style={{ width: 'min(100%, 40rem)', maxHeight: '86vh', overflowY: 'auto', padding: '1rem' }} onClick={(event) => event.stopPropagation()}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-              <h2 id="risk-sources-title">Scientific sources and scoring notes</h2>
-              <button className="btn btn-secondary" type="button" onClick={() => setShowSources(false)}>Close</button>
+      {/* 8. Guided Pop-up Modal: Confirm Disease Outbreak via Vision AI */}
+      {showConfirmModal && (
+        <div className="flow-modal-overlay" role="dialog" aria-modal="true">
+          <div className="flow-modal-card">
+            <div className="flow-modal-icon-wrap" style={{ background: '#fef3c7', color: '#b45309' }}>
+              <Icon name="camera" size={26} />
             </div>
 
-            {/* How scoring works */}
-            <details style={{ margin: '0.6rem 0', background: 'var(--surface-alt, #f8f9fa)', borderRadius: '0.4rem', padding: '0.6rem' }}>
-              <summary style={{ fontWeight: 600, cursor: 'pointer' }}>How the risk score is calculated</summary>
-              <div style={{ marginTop: '0.5rem', fontSize: '0.85rem', lineHeight: 1.55 }}>
-                <p>Each disease has a set of <strong>weather rules</strong>. Each rule scores points based on current conditions — for example, morning humidity ≥ 90 % earns 30 out of 30 points for Rice Blast, whereas 85–89 % earns 25. All rules for a disease add up to a maximum of 100 points.</p>
-                <p style={{ marginTop: '0.4rem' }}><strong>Missing data:</strong> If a sensor or API value is unavailable, that rule contributes <em>0.4 × its max points</em> (a slight below-average default). If fewer than 50 % of the 100 points can be evaluated at all, no score is shown ("insufficient data").</p>
-                <p style={{ marginTop: '0.4rem' }}><strong>Moisture gate:</strong> If morning humidity is known and is below the disease's minimum threshold (e.g. below 75 % for Rice Blast), the score is hard-capped at 29 ("low"), because these diseases cannot spread in dry air regardless of other conditions.</p>
-                <p style={{ marginTop: '0.4rem' }}><strong>Condition gate:</strong> For Downy Mildew, if standing water is confirmed absent, the score is capped at 29. This reflects that <em>Sclerophthora macrospora</em> requires waterlogging to establish.</p>
-                <p style={{ marginTop: '0.4rem' }}><strong>Evidence cap:</strong> Downy Mildew is rated "weak evidence" (no rice-specific weather threshold study found), so its score is further capped at 54 ("moderate" ceiling) even in the worst conditions.</p>
-                <p style={{ marginTop: '0.4rem' }}><strong>Cultivar multiplier:</strong> Susceptible varieties multiply the raw score by 1.3; resistant varieties by 0.5. This is from the v1 scorecard (source: Meena et al. 2024, TNAU — verify).</p>
-                <p style={{ marginTop: '0.4rem' }}><strong>Score bands:</strong> 0–29 = Low · 30–54 = Moderate · 55–74 = High · 75–100 = Critical</p>
+            <span className="step-tracker-pill step-tracker-predict flow-modal-pill">
+              <Icon name="camera" size={13} /> {t('step_2_predict', { defaultValue: '2 PREDICT: CONFIRM DISEASE' })}
+            </span>
+
+            <h2 className="flow-modal-title">
+              {t('confirm_disease_title', { defaultValue: 'Confirm Disease Symptoms' })}
+            </h2>
+
+            <p className="flow-modal-desc">
+              {t('confirm_disease_desc', {
+                defaultValue: 'Micro-climate telemetry indicates potential outbreak risk. Take or upload a close-up photo of the suspected rice leaf to confirm the diagnosis with AI vision.',
+              })}
+            </p>
+
+            {topDisease && (
+              <div className="flow-modal-preview-box">
+                <div style={{ textAlign: 'left' }}>
+                  <span className="flow-modal-preview-label">
+                    {t('detected_risk', { defaultValue: 'Detected Outbreak Risk' })}
+                  </span>
+                  <strong className="flow-modal-preview-name">
+                    {t(`disease_${topDisease.disease}`, { defaultValue: topDisease.disease })}
+                  </strong>
+                </div>
+                <span
+                  className="disease-score-badge flow-modal-preview-score"
+                  style={{
+                    background: `${BAND_COLOR[topDisease.band] || 'var(--ink-muted)'}22`,
+                    color: BAND_COLOR[topDisease.band] || 'var(--ink-muted)',
+                  }}
+                >
+                  {topDisease.score == null ? 'Risk' : `${topDisease.score}/100`}
+                </span>
               </div>
-            </details>
+            )}
 
-            {/* Per-disease source notes */}
-            <p style={{ fontSize: '0.82rem', color: 'var(--ink-muted)', margin: '0.4rem 0 0.6rem' }}>
-              References that inform rule thresholds. They do not validate current scoring weights for your specific region — local agronomist review is needed before operational use.
-            </p>
-            {CONFIG.enabledDiseases.map((disease) => (
-              <details key={disease} style={{ margin: '0.4rem 0' }}>
-                <summary>{t(`disease_${disease}`, { defaultValue: disease })} — evidence: {RULES[disease]?.evidence ?? 'not rated'}</summary>
-                <ul style={{ marginTop: '0.3rem', fontSize: '0.82rem' }}>
-                  {(RULES[disease]?.sources ?? []).map((source) => <li key={source}>{source}</li>)}
-                </ul>
-              </details>
-            ))}
+            <div className="flow-modal-actions">
+              <button
+                type="button"
+                className="btn btn-primary flow-modal-btn flow-modal-btn-primary"
+                onClick={() => {
+                  sessionStorage.setItem('cg_dismissed_detect_modal', 'true');
+                  setShowConfirmModal(false);
+                  navigate('/camera');
+                }}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                <Icon name="camera" size={17} style={{ flexShrink: 0 }} />
+                <span style={{ whiteSpace: 'nowrap' }}>{t('confirm_with_photo_cta', { defaultValue: 'Yes, Confirm with Leaf Photo →' })}</span>
+              </button>
 
-            {/* General references with verifiable links */}
-            <p style={{ fontWeight: 600, marginTop: '0.8rem', marginBottom: '0.3rem' }}>General references</p>
-            <ul style={{ fontSize: '0.83rem', lineHeight: 1.6 }}>
-              <li>
-                <a href="https://open-meteo.com/en/docs" target="_blank" rel="noreferrer">Open-Meteo Forecast API documentation</a>: hourly weather variables, units, forecast/history window settings and timezone behaviour. All API weather values in this app come from Open-Meteo.
-              </li>
-              <li>
-                <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC7542031/" target="_blank" rel="noreferrer">Kim et al. (2020) — EPIRICE daily rice blast risk model (PMC7542031)</a>: describes a mechanistic epidemic model for rice blast using temperature, leaf wetness and relative humidity as primary drivers. Confirms leaf-wetness duration and night temperature as key inputs.
-              </li>
-              <li>
-                <a href="https://doi.org/10.1080/03650340.2022.2163744" target="_blank" rel="noreferrer">Mousumi et al. (2023) — rice weather-information needs (Archives of Agronomy and Soil Science)</a>: reviews humidity, rainfall and multi-hour leaf wetness thresholds relevant to rice disease forecasting in South Asia.
-              </li>
-              <li>
-                <a href="https://www.specmeters.com/leaf-wetness-sensor/" target="_blank" rel="noreferrer">Spectrum leaf-wetness sensor description</a>: resistance-based wetness measurement. The sensor detects wetness on a surrogate leaf surface — it does not measure rainfall depth or volume.
-              </li>
-              <li>
-                <a href="https://www.youngusa.com/blog/how-we-calibrate-our-tipping-bucket-rain-gauges/" target="_blank" rel="noreferrer">R. M. Young tipping-bucket calibration notes</a>: rainfall depth requires a calibrated catchment area and known water volume per tip. This calibration does not apply to the raw analog rain detection plate on this ESP32.
-              </li>
-              <li>
-                <a href="https://www.epa.gov/sustainable-management-food/composting" target="_blank" rel="noreferrer">US EPA composting overview</a>: compost temperature is useful for monitoring compost hygienisation. It is recorded as a sensor extra but is not used as a disease-weather input in this engine.
-              </li>
-              <li>
-                <a href="https://www.irri.org/rice-doctor" target="_blank" rel="noreferrer">IRRI Rice Doctor</a>: plant pathology reference for rice diseases including Bacterial Leaf Blight, Sheath Blight and Bacterial Leaf Streak — used to cross-check temperature and humidity thresholds in the rule tables.
-              </li>
-              <li>
-                <a href="https://agritech.tnau.ac.in/crop_protection/crop_prot_crop diseases_cereals_paddy1.html" target="_blank" rel="noreferrer">TNAU Agritech — Paddy diseases</a>: Tamil Nadu Agricultural University extension resource. Cited for Sheath Blight (28–32 °C, RH 96–100 %) and Rice Blast thresholds. Verify current page content before citing formally.
-              </li>
-            </ul>
-
-            <p style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', marginTop: '0.8rem' }}>
-              ⚠️ Downy Mildew (<em>Sclerophthora macrospora</em>): no peer-reviewed rice-specific weather-threshold study was found. The rule thresholds are extrapolated from wheat and maize datasheets and are marked "weak evidence". Dropping this disease from the enabled list is a valid choice — discuss with your agronomist.
-            </p>
-          </section>
+              <button
+                type="button"
+                className="btn btn-secondary flow-modal-btn flow-modal-btn-secondary"
+                onClick={() => {
+                  sessionStorage.setItem('cg_dismissed_detect_modal', 'true');
+                  setShowConfirmModal(false);
+                }}
+                style={{ whiteSpace: 'nowrap' }}
+              >
+                <span style={{ whiteSpace: 'nowrap' }}>{t('review_scores_first', { defaultValue: 'Review Telemetry Scores First' })}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

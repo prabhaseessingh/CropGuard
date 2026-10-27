@@ -1,10 +1,15 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+import basicSsl from '@vitejs/plugin-basic-ssl'
 
-export default defineConfig({
-  plugins: [
-    react(),
+export default defineConfig(({ mode }) => {
+  const useHttps = mode === 'https' || process.env.HTTPS === 'true'
+
+  return {
+    plugins: [
+      react(),
+      ...(useHttps ? [basicSsl()] : []),
     VitePWA({
       registerType: 'autoUpdate',
       devOptions: {
@@ -46,4 +51,5 @@ export default defineConfig({
       },
     },
   },
+}
 })

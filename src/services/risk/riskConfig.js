@@ -43,7 +43,7 @@ export const CONFIG = Object.freeze({
   // A11 Open-Meteo request. timezone=auto makes hourly times LOCAL, which the morning/evening windows (A2) need.
   openMeteo: { baseUrl: 'https://api.open-meteo.com/v1/forecast', timeoutMs: 8000 },
 
-  // A12 ESP32 rows saved by RiskScore.jsx. BLE order: local ISO RTC time, air temp C, air RH %,
+  // A12 Hardware sensor rows saved by RiskScore.jsx. BLE order: local ISO RTC time, air temp C, air RH %,
   //     soil moisture raw, rain raw, leaf-wetness raw, flow L/min, field soil temp C, compost temp C.
   //     The scorer currently uses air temperature, RH, and calibrated leaf wetness. The other values are
   //     retained as sensor data/extras; raw rain ADC is NOT rainfall in mm, and flow L/min is NOT volume.

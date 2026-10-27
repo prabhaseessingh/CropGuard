@@ -1,14 +1,14 @@
 """
 risk_engine.py
 
-Rule-based (explainable, non-ML) risk scoring engine for tomato crop diseases.
+Rule-based (explainable, non-ML) risk scoring engine for field crop diseases.
 
 Diseases covered:
     - Late blight        (Phytophthora infestans)   -> cool, wet, high humidity
     - Early blight        (Alternaria solani)         -> warm-humid, alternating wet/dry
     - Septoria leaf spot   (Septoria lycopersici)       -> moderate temp, PROLONGED continuous wetness
     - Bacterial leaf spot  (Xanthomonas spp.)           -> warm, wet, wind/rain-splash driven
-    - Tomato leaf curl virus (whitefly-vectored)        -> warm, DRY (favors whitefly vector activity)
+    - Leaf curl virus     (whitefly-vectored)        -> warm, DRY (favors whitefly vector activity)
     - Septoria + Early blight combined co-occurrence risk (they commonly overlap)
 
 DESIGN NOTES
@@ -390,7 +390,7 @@ def score_bacterial_leaf_spot(readings: List[SensorReading]) -> RiskResult:
 
 def score_leaf_curl_virus(readings: List[SensorReading]) -> RiskResult:
     """
-    Tomato leaf curl virus is whitefly-VECTORED -- it is not a moisture-driven
+    Leaf curl virus is whitefly-VECTORED -- it is not a moisture-driven
     pathogen like the other four. Whitefly populations and activity are favored by
     WARM, DRY conditions; rain and high humidity actually SUPPRESS whitefly activity.
     This formula is therefore intentionally inverted relative to the fungal/bacterial

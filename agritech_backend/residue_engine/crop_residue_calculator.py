@@ -49,33 +49,6 @@ CROP_AGRONOMIC_PROFILES: Dict[str, Dict[str, Any]] = {
         # Susceptibility to diseases
         "disease_types": ["rice_blast", "bacterial_leaf_blight"],
     },
-    "tomato": {
-        "name": "Tomato",
-        "scientific_name": "Solanum lycopersicum",
-        "residue_name": "Vines, Stems & Haulm",
-        "default_rpr": 0.35,            # 0.35 fresh vine per fresh fruit (CBI 2021, FAO)
-        "default_moisture": 0.80,       # 80% moisture in succulent green haulm
-        "harvest_index": 0.74,
-        "default_collectable": 0.85,    # 85% vine pulling efficiency
-        "default_purity": 0.95,
-        "typical_yield_t_ha": 40.0,     # 40 t fresh fruit/ha
-        # Composting parameters
-        "compost_dry_retention": 0.48,
-        "compost_finished_moisture": 0.30,
-        "compost_n_pct": 1.80,          # Tomato haulm has higher organic N
-        "compost_p_pct": 0.65,
-        "compost_k_pct": 2.20,          # Tomatoes are heavy potassium feeders
-        # Mulching parameters
-        "mulch_optimal_rate_t_ha": 3.5,
-        "mulch_evap_reduction_pct": 30.0,
-        "mulch_water_saved_mm": 55.0,
-        "mulch_weed_suppression_pct": 50.0,
-        # Biochar parameters
-        "biochar_yield_ratio": 0.28,
-        "biochar_c_pct": 0.72,
-        # Susceptibility to diseases
-        "disease_types": ["late_blight", "early_blight", "septoria_leaf_spot", "bacterial_spot"],
-    },
     "wheat": {
         "name": "Wheat",
         "scientific_name": "Triticum aestivum",

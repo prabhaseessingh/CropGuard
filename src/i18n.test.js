@@ -60,13 +60,11 @@ test('online AI and farm-guidance UI is translated in every supported locale', (
 test('demo recovery and treatment labels are translated for every locale', () => {
   const translatedKeys = [
     'crop_rice',
-    'crop_tomato',
     'crop_wheat',
     'crop_maize',
     'crop_cotton',
     'crop_sugarcane',
     'crop_residue_rice',
-    'crop_residue_tomato',
     'crop_residue_wheat',
     'crop_residue_maize',
     'crop_residue_cotton',

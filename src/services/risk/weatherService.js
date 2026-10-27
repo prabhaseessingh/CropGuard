@@ -129,7 +129,7 @@ export function fuse(api, sensor) {
  */
 export async function getConditions({
   lat, lon, farm = {}, sensorRows = [], now = Date.now(),
-  online = typeof navigator === 'undefined' ? true : navigator.onLine,
+  online = typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean' ? true : navigator.onLine,
   fetchImpl = globalThis.fetch?.bind(globalThis), storage = globalThis.localStorage,
 }) {
   const notes = [];

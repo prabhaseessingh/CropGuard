@@ -12,7 +12,8 @@ export function speak(text, language = 'en') {
   if (!voiceSupported() || !text) return false;
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = { hi: 'hi-IN', pa: 'pa-IN', bn: 'bn-IN', ta: 'ta-IN' }[language] || 'en-IN';
+  const code = language?.split('-')[0]?.toLowerCase();
+  utterance.lang = { hi: 'hi-IN', pa: 'pa-IN', bn: 'bn-IN', ta: 'ta-IN' }[code] || 'en-IN';
   utterance.rate = 0.9;
   window.speechSynthesis.speak(utterance);
   return true;

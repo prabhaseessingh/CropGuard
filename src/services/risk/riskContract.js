@@ -11,7 +11,7 @@ export const DISEASES = Object.freeze({
   BACTERIAL_LEAF_STREAK: 'bacterial_leaf_streak',
 });
 
-// Bands + cut-offs = the repo's live backend (agritech_backend/risk_engine/tomato_risk_engine.py: _band_from_score
+// Bands + cut-offs = the repo's live backend risk engine (_band_from_score
 // 30 / 55 / 75) and the strings the frontend already reads (riceRemedies.js RISK_LEVELS, RiskScore.jsx BAND_COLOR). LOWERCASE.
 export const BANDS = Object.freeze({ LOW: 'low', MODERATE: 'moderate', HIGH: 'high', CRITICAL: 'critical' });
 export const BAND_CUTOFFS = Object.freeze([

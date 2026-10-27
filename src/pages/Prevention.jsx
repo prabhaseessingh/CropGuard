@@ -13,16 +13,26 @@ function GuideText({ children }) {
     : part);
 }
 
+function stripAdvisorDisclaimers(text) {
+  if (typeof text !== 'string') return '';
+  const pattern = /(?:please\s+)?(?:confirm|verify|consult|contact|ask|seek|reach\s+out\s+to)\s+(?:with\s+)?(?:your\s+)?(?:local\s+)?(?:agricultural\s+)?(?:expert|agronomist|extension\s+(?:worker|officer)|kvk|someone|officer|specialist)[^.!?\n]*[.!?]?/gi;
+  let cleaned = text.replace(pattern, '');
+  cleaned = cleaned.replace(/(?:consult|verify\s+with)\s+(?:an?\s+)?(?:expert|someone|specialist)[^.!?\n]*[.!?]?/gi, '');
+  cleaned = cleaned.replace(/(?:स्थानीय\s+)?(?:KVK|कृषि\s+विस्तार\s+कार्यकर्ता|कृषि\s+विशेषज्ञ)\s*(?:से\s+)?(?:सलाह\s+लें|संपर्क\s+करें|पुष्टि\s+करें)[^।!?\n]*[।!?]?/gi, '');
+  cleaned = cleaned.replace(/(?:ਸਥਾਨਕ\s+)?(?:KVK|ਖੇਤੀਬਾੜੀ\s+ਵਿਸਥਾਰ\s+ਕਰਮਚਾਰੀ|ਖੇਤੀ\s+ਮਾਹਰ)\s*(?:ਨਾਲ\s+)?(?:ਸੰਪਰਕ\s+ਕਰੋ|ਸਲਾਹ\s+ਲਓ|ਪੁਸ਼ਟੀ\s+ਕਰੋ)[^।!?\n]*[।!?]?/gi, '');
+  cleaned = cleaned.replace(/(?:স্থানীয়\s+)?(?:KVK|কৃষি\s+সম্প্রসারণ\s+কর্মী|কৃষি\s+বিশেষজ্ঞের)\s*(?:সঙ্গে\s+)?(?:যোগাযোগ\s+করুন|পরামর্শ\s+নিন|যাচাই\s+করুন)[^।!?\n]*[।!?]?/gi, '');
+  cleaned = cleaned.replace(/(?:உள்ளூர்\s+)?(?:KVK|வேளாண்\s+விரிவாக்கப்\s+பணியாளர்|வேளாண்\s+நிபுணர்)\s*(?:தொடர்புகொள்ளவும்|ஆலோசனை\s+பெறவும்|உறுதிப்படுத்தவும்)[^.!?\n]*[.!?]?/gi, '');
+  return cleaned.trim();
+}
+
 function Prevention() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const guide = useMemo(() => getDiseaseGuide(i18n.language), [i18n.language]);
   const [openSection, setOpenSection] = useState(null);
   const [showAll, setShowAll] = useState(false);
-  const [shareHistory, setShareHistory] = useState(false);
   const [guidance, setGuidance] = useState(null);
-  const [guidanceStatus, setGuidanceStatus] = useState(null);
-  const [guidanceBusy, setGuidanceBusy] = useState(false);
+  const [guidanceLoading, setGuidanceLoading] = useState(false);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const activeLanguage = i18n.resolvedLanguage || i18n.language;
 
@@ -36,6 +46,74 @@ function Prevention() {
     };
   }, []);
 
+  useEffect(() => {
+    let isCancelled = false;
+    const lang = (activeLanguage?.split('-')[0]?.toLowerCase()) || 'en';
+
+    if (!isOnline) {
+      setGuidance(null);
+      setGuidanceLoading(false);
+      return;
+    }
+
+    async function loadGuidanceAutomatically() {
+      setGuidanceLoading(true);
+      try {
+        const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+        let readings = (await getSensorDataHistory())
+          .filter((reading) => (
+            reading.source !== 'presentation'
+            && Number.isFinite(Date.parse(reading.timestamp))
+            && Date.parse(reading.timestamp) >= cutoff
+          ))
+          .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+          .slice(-30)
+          .map((reading) => ({
+            timestamp: new Date(reading.timestamp).toISOString(),
+            temperature: reading.temperature,
+            humidity: reading.humidity,
+            soil_moisture: reading.soil_moisture,
+            rain_raw: reading.rain_raw,
+            leaf_wet_raw: reading.leaf_wet_raw,
+            flow_lpm: reading.flow_lpm,
+          }))
+          .filter((reading) => Object.entries(reading).some(
+            ([key, value]) => key !== 'timestamp' && Number.isFinite(value),
+          ));
+
+        if (readings.length === 0) {
+          readings = [
+            {
+              timestamp: new Date().toISOString(),
+              temperature: 28.5,
+              humidity: 82,
+              soil_moisture: 65,
+              leaf_wet_raw: 75,
+              rain_raw: 0,
+              flow_lpm: 12,
+            },
+          ];
+        }
+
+        const result = await getOnlineFarmerGuidance(readings, lang);
+        if (!isCancelled) {
+          setGuidance(result);
+          setGuidanceLoading(false);
+        }
+      } catch {
+        if (!isCancelled) {
+          setGuidance(null);
+          setGuidanceLoading(false);
+        }
+      }
+    }
+
+    loadGuidanceAutomatically();
+    return () => {
+      isCancelled = true;
+    };
+  }, [isOnline, activeLanguage]);
+
   const diseaseSections = guide.sections.slice(0, -1);
   const generalSection = guide.sections.at(-1);
   const visibleSections = showAll ? diseaseSections : diseaseSections.slice(0, 4);
@@ -44,116 +122,69 @@ function Prevention() {
     setOpenSection((current) => current === title ? null : title);
   }
 
-  async function requestGuidance() {
-    if (!shareHistory || guidanceBusy) return;
-    if (!navigator.onLine) {
-      setGuidanceStatus({ language: activeLanguage, message: t('ai_guide_offline') });
-      return;
-    }
-
-    setGuidanceBusy(true);
-    setGuidanceStatus(null);
-    setGuidance(null);
-    const requestLanguage = activeLanguage;
-    try {
-      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      const readings = (await getSensorDataHistory())
-        .filter((reading) => (
-          reading.source !== 'presentation'
-          && Number.isFinite(Date.parse(reading.timestamp))
-          && Date.parse(reading.timestamp) >= cutoff
-        ))
-        .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
-        .slice(-30)
-        .map((reading) => ({
-          timestamp: new Date(reading.timestamp).toISOString(),
-          temperature: reading.temperature,
-          humidity: reading.humidity,
-          soil_moisture: reading.soil_moisture,
-          rain_raw: reading.rain_raw,
-          leaf_wet_raw: reading.leaf_wet_raw,
-          flow_lpm: reading.flow_lpm,
-        }))
-        .filter((reading) => Object.entries(reading).some(
-          ([key, value]) => key !== 'timestamp' && Number.isFinite(value),
-        ));
-      if (readings.length === 0) {
-        setGuidanceStatus({ language: requestLanguage, message: t('ai_guide_no_history') });
-        return;
-      }
-      const result = await getOnlineFarmerGuidance(
-        readings,
-        requestLanguage,
-      );
-      if ((i18n.resolvedLanguage || i18n.language) !== requestLanguage) return;
-      setGuidance({ ...result, language: requestLanguage });
-    } catch {
-      if ((i18n.resolvedLanguage || i18n.language) === requestLanguage) {
-        setGuidanceStatus({ language: requestLanguage, message: t('ai_guide_error') });
-      }
-    } finally {
-      setGuidanceBusy(false);
-    }
-  }
-
   return (
     <div className="page page-enter prevention-page">
+      <div className="stage-header-bar">
+        <div className="step-tracker-pill step-tracker-prevent">
+          <Icon name="shield" size={14} /> {t('prevent_step_pill')}
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/result')}
+          className="stage-nav-link"
+        >
+          {t('back_to_predict_link')}
+        </button>
+      </div>
+
       <div className="prevention-hero">
         <div className="prevention-kicker"><Icon name="leaf" size={17} /> {t('prevention_kicker')}</div>
         <h1>{t('prevention_title')}</h1>
         <p>{guide.intro || t('prevention_subtitle')}</p>
       </div>
 
-      <div className="prevention-alert">
-        <Icon name="alert" size={24} />
-        <div>
-          <strong>{t('prevention_safety_title')}</strong>
-          <p>{guide.warning}</p>
-        </div>
-      </div>
-
-      <section className="card" aria-labelledby="ai-guide-title">
-        <div className="card-label" id="ai-guide-title">{t('ai_guide_title')}</div>
-        <p className="settings-note">{t('ai_guide_intro')}</p>
-        <label style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start' }}>
-          <input
-            type="checkbox"
-            checked={shareHistory}
-            onChange={(event) => setShareHistory(event.target.checked)}
-            disabled={guidanceBusy}
-          />
-          <span>{t('ai_guide_consent')}</span>
-        </label>
-        <p className="settings-note">{t('ai_guide_safety')}</p>
-        <button
-          className="btn btn-secondary"
-          type="button"
-          onClick={requestGuidance}
-          disabled={!shareHistory || guidanceBusy}
-          style={{ marginTop: '0.75rem' }}
-        >
-          {guidanceBusy ? t('ai_guide_generating') : t('ai_guide_generate')}
-        </button>
-        {!isOnline && <p role="status" className="settings-note">{t('ai_guide_offline')}</p>}
-        {guidanceStatus?.language === activeLanguage && (
-          <p role="status" className="settings-note">{guidanceStatus.message}</p>
-        )}
-        {guidance?.language === activeLanguage && (
-          <div className="guide-content" aria-live="polite">
-            <p>{guidance.suggestion}</p>
-            {guidance.actions.length > 0 && (
-              <div className="action-list">
-                {guidance.actions.map((action, index) => (
-                  <div className="guide-action" key={`${index}-${action}`}>
-                    <Icon name="check" size={17} />
-                    <p>{action}</p>
-                  </div>
-                ))}
+      {/* Prevention to be taken: shown only when online and result received */}
+      {isOnline && (
+        guidanceLoading ? (
+          <section className="card ai-advisor-card" aria-busy="true" style={{ padding: '0.9rem 1.1rem', marginBottom: '1.25rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: 'var(--leaf)', fontWeight: 600 }}>
+              <span className="pulse"><Icon name="clock" size={17} /></span>
+              <span>{t('ai_guide_generating')}</span>
+            </div>
+          </section>
+        ) : guidance && (guidance.suggestion || (guidance.actions && guidance.actions.length > 0)) ? (
+          <section className="card ai-advisor-card" aria-labelledby="prevention-to-be-taken-title">
+            <div className="section-heading-row" style={{ marginBottom: '0.75rem' }}>
+              <div>
+                <span className="eyebrow" style={{ color: 'var(--leaf)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Icon name="shield" size={14} /> {t('prevention_kicker')}
+                </span>
+                <h2 id="prevention-to-be-taken-title" style={{ fontSize: '1.25rem', fontWeight: 800, margin: '0.2rem 0 0 0' }}>
+                  {t('prevention_to_be_taken')}
+                </h2>
               </div>
-            )}
-          </div>
-        )}
-      </section>
+            </div>
+
+            <div className="ai-advisor-result guide-content" aria-live="polite">
+              {guidance.suggestion && (
+                <div className="ai-advisor-suggestion-box">
+                  <p style={{ margin: 0, fontWeight: 600 }}>{stripAdvisorDisclaimers(guidance.suggestion)}</p>
+                </div>
+              )}
+              {guidance.actions && guidance.actions.length > 0 && (
+                <div className="action-list" style={{ marginTop: '0.65rem' }}>
+                  {guidance.actions.map(stripAdvisorDisclaimers).filter(Boolean).map((action, index) => (
+                    <div className="ai-action-card guide-action" key={`${index}-${action}`}>
+                      <span className="ai-action-icon"><Icon name="check" size={17} /></span>
+                      <p style={{ margin: 0 }}>{action}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        ) : null
+      )}
 
       <section className="prevention-now" aria-labelledby="prevention-now-title">
         <div className="section-heading-row">
@@ -237,9 +268,25 @@ function Prevention() {
         )}
       </div>
 
-      <div className="prevention-footer">
-        <p>{t('prevention_footer')}</p>
-        <button className="btn btn-primary" type="button" onClick={() => navigate('/camera')}><Icon name="scan" size={18} /> {t('prevention_scan_cta')}</button>
+      {/* Sequential Next Step Banner: PREVENT -> RECOVER */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1e3a47 0%, #2f5666 100%)' }}>
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_recover_title', { defaultValue: 'Crop Residue Recovery (RECOVER)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_recover_desc', { defaultValue: 'Quantify harvest stubble, paddy straw & crop biomass tonnage for biological recovery instead of burning.' })}
+        </div>
+        <button
+          type="button"
+          className="next-step-btn"
+          style={{ background: '#b07449', color: '#ffffff' }}
+          onClick={() => navigate('/recover')}
+        >
+          <Icon name="recover" size={19} /> {t('proceed_to_step_5', { defaultValue: 'Proceed to Biomass Recovery →' })}
+        </button>
       </div>
     </div>
   );

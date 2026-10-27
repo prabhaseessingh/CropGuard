@@ -97,7 +97,7 @@ export const RULES = {
   [D.BACTERIAL_LEAF_STREAK]: {
     evidence: 'moderate',
     moistureGate: { input: 'rhMorningPct', min: 70 }, // A10
-    sources: ['CGIAR genebank / Rice Diseases 2nd ed.: rain, RH>80%, >30C', 'Plantix + Pinoy Rice: rain, humidity, wounds, excess N', 'Plantwise factsheet: frequent rain, rain splash'],
+    sources: ['CGIAR genebank / Rice Diseases 2nd ed.: rain, RH>80%, >30C', 'Pinoy Rice: rain, humidity, wounds, excess N', 'Plantwise factsheet: frequent rain, rain splash'],
     rules: [
       { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 31.25, steps: [{ gte: 90, pts: 31.25 }, { gte: 80, pts: 22.5 }, { gte: 70, pts: 10 }] },
       // ASSUMPTION: the ">30C" in the source is read as roughly a MEAN of >=28C (a 30C mean is very hot). Tighten if needed.

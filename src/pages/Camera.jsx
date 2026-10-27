@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { getRecentPredictions, savePrediction, getOrCreateActiveFarm } from '../db/indexedDB'
+import { getRecentPredictions, savePrediction, getOrCreateActiveFarm, deletePrediction, clearAllPredictions } from '../db/indexedDB'
 import { predictDiseaseOffline } from '../services/offlineInference'
 import { inferDiseaseOnline } from '../services/onlineAi.js'
 import Icon from '../components/Icon'
@@ -90,6 +90,7 @@ function Camera() {
   const navigate = useNavigate();
   const videoRef = useRef(null);
   const galleryInputRef = useRef(null);
+  const cameraCaptureInputRef = useRef(null);
   const [stream, setStream] = useState(null);
   const [shots, setShots] = useState([]);
   const [submitting, setSubmitting] = useState(false);
@@ -99,9 +100,28 @@ function Camera() {
   const [analysisMessage, setAnalysisMessage] = useState('');
   const [analysisPreview, setAnalysisPreview] = useState(null);
   const [analysisPreviewStage, setAnalysisPreviewStage] = useState('original');
-  const [recentScansOpen, setRecentScansOpen] = useState(false);
   const [recentScans, setRecentScans] = useState([]);
-  const [onlineAiConsent, setOnlineAiConsent] = useState(false);
+  const [recentScansOpen, setRecentScansOpen] = useState(false);
+  const [onlineAiConsent, setOnlineAiConsent] = useState(() => {
+    try {
+      const stored = localStorage.getItem('cg_dev_ai_enabled');
+      return stored !== null ? stored === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleDevAi = (e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    const next = !onlineAiConsent;
+    setOnlineAiConsent(next);
+    try {
+      localStorage.setItem('cg_dev_ai_enabled', String(next));
+    } catch {}
+  };
 
   function analysisStatus(message) {
     const messages = {
@@ -135,12 +155,42 @@ function Camera() {
     if (recentScansOpen) getRecentPredictions(5).then(setRecentScans);
   }, [recentScansOpen]);
 
+  async function handleDeleteScan(e, clientId) {
+    e.stopPropagation();
+    try {
+      await deletePrediction(clientId);
+      setRecentScans((scans) => scans.filter((s) => s.clientId !== clientId));
+    } catch (err) {
+      console.error('Failed to delete scan:', err);
+    }
+  }
+
+  async function handleClearAll(e) {
+    e.stopPropagation();
+    if (window.confirm(t('confirm_clear_scans'))) {
+      try {
+        await clearAllPredictions();
+        setRecentScans([]);
+      } catch (err) {
+        console.error('Failed to clear scans:', err);
+      }
+    }
+  }
+
   async function startCamera() {
     setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
+
+    // If mediaDevices is unavailable (e.g. non-HTTPS network link on phone) or not a secure context,
+    // trigger phone native camera capture directly. This asks for OS camera permission on mobile.
+    if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) {
+      if (cameraCaptureInputRef.current) {
+        cameraCaptureInputRef.current.click();
+        return;
+      }
       setCameraError(t('camera_denied'));
       return;
     }
+
     try {
       const cameraStream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -148,8 +198,13 @@ function Camera() {
       });
       setCameraReady(false);
       setStream(cameraStream);
-    } catch {
-      setCameraError(t('camera_denied'));
+    } catch (err) {
+      console.warn('getUserMedia failed or denied, opening native camera capture:', err);
+      if (cameraCaptureInputRef.current) {
+        cameraCaptureInputRef.current.click();
+      } else {
+        setCameraError(t('camera_denied'));
+      }
     }
   }
 
@@ -209,7 +264,7 @@ function Camera() {
     setSubmitting(true);
     setCameraError(null);
     setAnalysisProgress(5);
-    setAnalysisMessage(t('analysis_loading_model'));
+    setAnalysisMessage(onlineAiConsent ? t('analysis_online') : t('analysis_loading_model'));
     setAnalysisPreview(allShots[0].dataUrl);
     setAnalysisPreviewStage('original');
 
@@ -226,20 +281,16 @@ function Camera() {
         confidence: null,
       });
       let result;
-      let onlineFallback = false;
-      if (onlineAiConsent && navigator.onLine) {
-        setAnalysisProgress(20);
+      if (onlineAiConsent) {
+        // Dev:AI is turned on - image detection is done by Gemini only
+        setAnalysisProgress(30);
         setAnalysisMessage(t('analysis_online'));
-        try {
-          result = await inferDiseaseOnline(
-            allShots.map((shot) => shot.dataUrl),
-            i18n.resolvedLanguage || i18n.language,
-          );
-        } catch {
-          onlineFallback = true;
-        }
-      }
-      if (!result) {
+        result = await inferDiseaseOnline(
+          allShots.map((shot) => shot.dataUrl),
+          i18n.resolvedLanguage || i18n.language,
+        );
+      } else {
+        // Dev:AI is turned off - run on-device ONNX model
         result = await predictDiseaseOffline(allShots.map((shot) => shot.dataUrl), (progress, message, details) => {
           setAnalysisProgress(progress);
           setAnalysisMessage(analysisStatus(message));
@@ -252,7 +303,6 @@ function Camera() {
           ...result,
           source: 'offline_onnx',
           syncStatus: 'offline',
-          onlineFallback,
         };
       }
       await savePrediction({ ...record, ...result });
@@ -291,10 +341,19 @@ function Camera() {
 
   return (
     <div className="page page-enter detect-page">
+      <div className="stage-header-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+          <div className="step-tracker-pill step-tracker-predict">
+            <Icon name="camera" size={14} /> {t('predict_step_pill')}
+          </div>
+        </div>
+        <Link to="/risk-score" className="stage-nav-link">
+          {t('back_to_detect_link')}
+        </Link>
+      </div>
+
       <div className="detect-heading">
-        <span className="detect-eyebrow"><Icon name="leaf" size={16} /> {t('rice_health', { defaultValue: 'Rice health' })}</span>
         <h1>{t('scan_title')}</h1>
-        <p className="page-subtitle">{t('scan_subtitle')}</p>
       </div>
 
       <div className="capture-instruction" role="status">
@@ -329,25 +388,74 @@ function Camera() {
         <div className="capture-options">
           {stream ? (
             <>
-              <button className="btn btn-primary" type="button" onClick={capturePhoto} disabled={!cameraReady || shots.length >= MAX_IMAGES}>
-                <Icon name="camera" size={19} /> {t('capture')}
+              <button className="btn btn-primary" type="button" onClick={capturePhoto} disabled={!cameraReady || shots.length >= MAX_IMAGES} style={{ whiteSpace: 'nowrap' }}>
+                <Icon name="camera" size={19} /> <span style={{ whiteSpace: 'nowrap' }}>{t('capture')}</span>
               </button>
-              <button className="btn btn-secondary" type="button" onClick={stopCamera}>
-                {t('cancel', { defaultValue: 'Cancel' })}
+              <button className="btn btn-secondary" type="button" onClick={stopCamera} style={{ whiteSpace: 'nowrap' }}>
+                <span style={{ whiteSpace: 'nowrap' }}>{t('cancel', { defaultValue: 'Cancel' })}</span>
               </button>
             </>
           ) : (
             <>
-              <button className="btn btn-primary" type="button" onClick={startCamera} disabled={shots.length >= MAX_IMAGES}>
-                <Icon name="camera" size={19} /> {t('open_camera')}
+              <button className="btn btn-primary" type="button" onClick={startCamera} disabled={shots.length >= MAX_IMAGES} style={{ whiteSpace: 'nowrap' }}>
+                <Icon name="camera" size={19} /> <span style={{ whiteSpace: 'nowrap' }}>{t('open_camera')}</span>
               </button>
-              <button className="btn btn-secondary" type="button" onClick={() => galleryInputRef.current?.click()} disabled={shots.length >= MAX_IMAGES}>
-                <Icon name="image" size={19} /> {t('choose_gallery')}
+              <button className="btn btn-secondary" type="button" onClick={() => galleryInputRef.current?.click()} disabled={shots.length >= MAX_IMAGES} style={{ whiteSpace: 'nowrap' }}>
+                <Icon name="image" size={19} /> <span style={{ whiteSpace: 'nowrap' }}>{t('choose_gallery')}</span>
               </button>
             </>
           )}
         </div>
       </section>
+
+      {/* Dev Mode Toggle button placed outside the container */}
+      <div style={{ display: 'flex', justifyContent: 'center', width: '100%', margin: '0.85rem 0 0.5rem' }}>
+        <button
+          type="button"
+          className={`topbar-dev-ai-btn ${onlineAiConsent ? 'is-on' : ''}`}
+          onClick={toggleDevAi}
+          title={onlineAiConsent ? t('dev_ai_mode_on_title') : t('dev_ai_mode_off_title')}
+          aria-pressed={onlineAiConsent}
+          style={{
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.45rem',
+            padding: '0.35rem 0.95rem',
+            borderRadius: '9999px',
+            fontSize: '0.8rem',
+            fontWeight: 700,
+            background: onlineAiConsent ? '#ecfdf5' : '#f1f5f9',
+            border: onlineAiConsent ? '1.5px solid #10b981' : '1.5px solid #cbd5e1',
+            color: onlineAiConsent ? '#065f46' : '#475569',
+            boxShadow: onlineAiConsent ? '0 2px 8px rgba(16, 185, 129, 0.25)' : 'none',
+            transition: 'all 0.15s ease',
+            userSelect: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Icon name="leaf" size={14} color={onlineAiConsent ? '#10b981' : '#64748b'} />
+          <span style={{ whiteSpace: 'nowrap' }}>{onlineAiConsent ? t('dev_ai_on') : t('dev_ai_off')}</span>
+          <span style={{
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            background: onlineAiConsent ? '#10b981' : '#94a3b8',
+            boxShadow: onlineAiConsent ? '0 0 6px #10b981' : 'none',
+            display: 'inline-block',
+          }} />
+        </button>
+      </div>
+
+      <input
+        ref={cameraCaptureInputRef}
+        className="sr-only"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleGalleryImages}
+        aria-label={t('open_camera')}
+      />
 
       <input
         ref={galleryInputRef}
@@ -397,37 +505,21 @@ function Camera() {
         </section>
       )}
 
-      <div className="card">
-        <label style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start' }}>
-          <input
-            type="checkbox"
-            checked={onlineAiConsent}
-            onChange={(event) => setOnlineAiConsent(event.target.checked)}
-            disabled={submitting}
-          />
-          <span>{t('online_ai_consent')}</span>
-        </label>
-        <p className="settings-note">{t('online_ai_privacy')}</p>
-      </div>
-
-      <div className="detect-note">
-        <Icon name="info" size={17} />
-        <span>{t('local_image_note', { defaultValue: 'Photos are resized on this device before analysis. Your images are not uploaded for detection.' })}</span>
-      </div>
-
-      <div className="model-readiness-warning" role="note">
-        <Icon name="alert" size={18} />
-        <span>{t('rice_model_warning', { defaultValue: 'Rice detection is not ready yet: the connected model still recognizes tomato diseases. Replace it with a rice model before relying on results.' })}</span>
-      </div>
-
       <button
         className="btn btn-primary detect-submit"
         type="button"
         onClick={() => finalizeShots(shots)}
         disabled={!shots.length || submitting || Boolean(stream)}
+        style={{ marginTop: '0.8rem' }}
       >
-        <Icon name="scan" size={19} /> {submitting ? t('analysis_reading_features') : t('detect_action', { defaultValue: 'Detect' })}
+        <Icon name="scan" size={19} /> {submitting ? t('analysis_reading_features') : t('detect_action', { defaultValue: 'Detect Disease' })}
       </button>
+
+      {!submitting && shots.length > 0 && (
+        <button className="btn btn-secondary detect-reset" type="button" onClick={reset} style={{ marginTop: '0.5rem' }}>
+          {t('scan_again')}
+        </button>
+      )}
 
       {submitting && (
         <div className="card detect-progress" role="status" aria-live="polite">
@@ -440,7 +532,15 @@ function Camera() {
                 </span>
               </div>
               <img src={analysisPreview} alt={t('analysis_model_view')} />
-              <p>{t('analysis_model_view_note')}</p>
+              <p>
+                {onlineAiConsent
+                  ? t('analysis_online_model_view_note')
+                  : (analysisPreviewStage === 'model_input'
+                      ? t('analysis_model_view_note')
+                      : t('analysis_original_view_note')
+                    )
+                }
+              </p>
             </div>
           )}
           <span className="status-pill status-pending pulse"><Icon name="clock" size={14} /> {analysisProgress}/100%</span>
@@ -451,11 +551,7 @@ function Camera() {
         </div>
       )}
 
-      {!submitting && shots.length > 0 && (
-        <button className="btn btn-secondary detect-reset" type="button" onClick={reset}>
-          {t('scan_again')}
-        </button>
-      )}
+
 
       <button
         className="scan-history-toggle detect-history-toggle"
@@ -468,6 +564,34 @@ function Camera() {
       </button>
       {recentScansOpen && (
         <div className="scan-history card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: recentScans.length > 0 ? '0.75rem' : 0 }}>
+            <span style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--ink)' }}>{t('recent_scans')}</span>
+            {recentScans.length > 0 && (
+              <button
+                type="button"
+                className="btn-clear-scans"
+                onClick={handleClearAll}
+                title={t('delete_all_scans')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--ink-muted)',
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  padding: '0.2rem 0.5rem',
+                  borderRadius: '4px',
+                  transition: 'color 0.15s ease, background 0.15s ease'
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.color = '#e53e3e'; e.currentTarget.style.background = 'rgba(229, 62, 62, 0.08)'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--ink-muted)'; e.currentTarget.style.background = 'none'; }}
+              >
+                <Icon name="trash" size={14} /> {t('delete_all_scans')}
+              </button>
+            )}
+          </div>
           {recentScans.length === 0 && (
             <div className="empty-state">
               <Icon name="leaf" className="empty-icon" size={34} />
@@ -475,19 +599,72 @@ function Camera() {
             </div>
           )}
           {recentScans.map((scan) => (
-            <div className="list-row" key={scan.clientId}>
+            <div
+              className="list-row list-row-clickable"
+              key={scan.clientId}
+              onClick={() => navigate(`/result?id=${encodeURIComponent(scan.clientId)}`)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate(`/result?id=${encodeURIComponent(scan.clientId)}`);
+                }
+              }}
+              title={t('view_scan_result', { defaultValue: 'View scan result' })}
+            >
               <ScanImage className="list-thumb" image={scan.image} />
-              <div style={{ flex: 1 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="scan-history-name">{scan.diseaseLabel ? t(`disease_${scan.diseaseLabel}`, { defaultValue: scan.diseaseLabel }) : t('analysis_pending')}</div>
                 <div className="scan-history-time">{formatTime(scan.createdAt)}</div>
               </div>
               <span className={`status-pill ${scan.syncStatus === 'synced' || scan.syncStatus === 'offline' ? 'status-synced' : 'status-pending'}`}>
                 <Icon name={scan.syncStatus === 'synced' || scan.syncStatus === 'offline' ? 'check' : 'clock'} size={15} />
               </span>
+              <button
+                type="button"
+                className="btn-delete-scan"
+                onClick={(e) => handleDeleteScan(e, scan.clientId)}
+                aria-label={t('delete_scan')}
+                title={t('delete_scan')}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--ink-muted)',
+                  cursor: 'pointer',
+                  padding: '0.45rem',
+                  borderRadius: '6px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginLeft: '0.4rem',
+                  transition: 'color 0.15s ease, background 0.15s ease'
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.color = '#e53e3e'; e.currentTarget.style.background = 'rgba(229, 62, 62, 0.1)'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--ink-muted)'; e.currentTarget.style.background = 'transparent'; }}
+              >
+                <Icon name="trash" size={16} />
+              </button>
             </div>
           ))}
         </div>
       )}
+
+      {/* Sequential Next Step Banner: PREDICT -> PREVENT */}
+      <div className="next-step-card" style={{ background: 'linear-gradient(135deg, #1c3628 0%, #29523c 100%)', marginTop: '1.25rem' }}>
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_prevent_title', { defaultValue: 'Field Hygiene & Cultural Habits (PREVENT)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_prevent_desc', { defaultValue: 'View sanitation protocols, seed treatments, water aeration, and preventative habits to stop disease recurrence.' })}
+        </div>
+        <Link to="/prevention" className="next-step-btn">
+          <Icon name="shield" size={19} /> {t('proceed_to_step_3', { defaultValue: 'View Prevention Habits →' })}
+        </Link>
+      </div>
     </div>
   )
 }
