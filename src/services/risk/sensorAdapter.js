@@ -228,12 +228,25 @@ export function sensorFeatures(rows, now = Date.now()) {
     }
   }
 
+  // Calculate soil temperature and calibrated soil moisture percentage
+  const validSoilTemps = recent.map((r) => r.soilT).filter(ok);
+  const meanSoilTempC = validSoilTemps.length ? Math.round(mean(validSoilTemps) * 10) / 10 : null;
+
+  const validMoistures = recent.map((r) => r.soilMoisture).filter(ok);
+  const { airRaw = 3500, waterRaw = 1400 } = CONFIG.sensor.soilMoistureProbe ?? {};
+  const calcMoistPct = (raw) => Math.max(0, Math.min(100, Math.round(((airRaw - raw) / (airRaw - waterRaw)) * 100)));
+  const meanMoistureRaw = validMoistures.length ? mean(validMoistures) : null;
+  const soilMoisturePct = meanMoistureRaw !== null ? calcMoistPct(meanMoistureRaw) : null;
+
   const features = {
     tempMinC: mean(mins), tempMaxC: mean(maxs), rhMorningPct: mean(rhM), rhEveningPct: mean(rhE),
     leafWetnessHours: mean(leafW),                 // MEASURED, replaces the RH-based estimate (weighted in fuse())
     rainfallMm: totalRainMm,                       // APPROXIMATED from analog raindrop plate when offline
     rainApproximated: totalRainMm !== null,
     rhCeilingExceeded,
+    soilTempC: meanSoilTempC,                      // Field soil temp (DS18B20)
+    soilMoisturePct,                               // Calibrated moisture %
+    soilMoistureRaw: meanMoistureRaw !== null ? Math.round(meanMoistureRaw) : null,
   };
 
   // ---- non-scoring summaries for other modules (last 24 h unless stated) ----
@@ -241,10 +254,14 @@ export function sensorFeatures(rows, now = Date.now()) {
   const latest = (key) => recent.filter((r) => ok(r[key])).sort((a, b) => b.t - a.t)[0]?.[key] ?? null;
   const compMax = Math.max(...recent.map((r) => r.compT).filter(ok), -Infinity);
   const flowLpm = latest('flowLpm');
+  const sanitizingCeiling = CONFIG.sensor.compostSanitizingTempC ?? 55;
+  const compMaxFinite = Number.isFinite(compMax) ? compMax : null;
   const extras = {
     soilTempC: mean(last24.map((r) => r.soilT).filter(ok)),
+    soilMoisturePct,
     compostTempC: latest('compT'),
-    compostTempMax72hC: Number.isFinite(compMax) ? compMax : null,
+    compostTempMax72hC: compMaxFinite,
+    compostSanitized: compMaxFinite !== null ? compMaxFinite >= sanitizingCeiling : null,
     waterFlowLitresPerMinute: flowLpm,
   };
 

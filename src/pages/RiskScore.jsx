@@ -123,7 +123,10 @@ function RiskScore() {
         lon: savedLocation?.lon,
         farm: {
           standingWater: typeof savedStandingWater === 'boolean' ? savedStandingWater : null,
-          denseCanopy:   typeof savedDenseCanopy   === 'boolean' ? savedDenseCanopy   : null,  // [A] NEW
+          denseCanopy:   typeof savedDenseCanopy   === 'boolean' ? savedDenseCanopy   : null,
+          irrigationDepthMm: (irrigationSession && irrigationSession.flowLitreSeconds > 0)
+            ? (irrigationSession.flowLitreSeconds / (irrigationSession.area * (irrigationSession.unit === 'acres' ? 4046.8564224 : irrigationSession.unit === 'hectares' ? 10000 : 1)))
+            : null,
         },
         sensorRows,
       });
@@ -418,8 +421,33 @@ function RiskScore() {
           const areaM2 = irrigationSession.area * (irrigationSession.unit === 'acres' ? 4046.8564224 : irrigationSession.unit === 'hectares' ? 10000 : 1);
           const litres = irrigationSession.flowLitreSeconds;
           const depthMm = areaM2 > 0 ? litres / areaM2 : 0;
-          return <p className="settings-note" role="status">Estimated measured flow: {litres.toFixed(2)} L; applied depth: {depthMm.toFixed(3)} mm over the entered area. Duration: {Math.round(((irrigationSession.stoppedAt || irrigationDisplayTime) - irrigationSession.startedAt) / 60000)} min. This excludes any flow before Start, after Stop, and rainfall.</p>;
+          return <p className="settings-note" role="status">Estimated measured flow: {litres.toFixed(2)} L; applied depth: {depthMm.toFixed(3)} mm over the entered area. Combined with rainfall into total crop water input. Duration: {Math.round(((irrigationSession.stoppedAt || irrigationDisplayTime) - irrigationSession.startedAt) / 60000)} min.</p>;
         })()}
+      </div>
+
+      <div className="card">
+        <div className="card-label">Compost Pathogen Hygiene (Crop Residue Recycling)</div>
+        <p className="settings-note">
+          Rice straw can harbor overwintering sheath blight sclerotia and blast spores. Pathogen eradication requires sustained thermophilic temperatures (≥ 55°C).
+        </p>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.6rem', flexWrap: 'wrap' }}>
+          <span style={{
+            padding: '0.3rem 0.65rem', borderRadius: '0.3rem', fontSize: '0.82rem', fontWeight: 700,
+            background: sensorExtras?.compostSanitized ? '#e6f4ea' : '#fde7e7',
+            color: sensorExtras?.compostSanitized ? '#1b5e20' : '#b71c1c',
+          }}>
+            {sensorExtras?.compostSanitized ? '✓ Sanitized (≥ 55°C reached)' : '⚠ Incomplete Sanitization (< 55°C)'}
+          </span>
+          <span style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+            72h Peak: {sensorExtras?.compostTempMax72hC !== null && sensorExtras?.compostTempMax72hC !== undefined ? `${sensorExtras.compostTempMax72hC.toFixed(1)}°C` : 'Awaiting sensor'}
+            {sensorExtras?.compostTempC !== null && sensorExtras?.compostTempC !== undefined && ` · Current: ${sensorExtras.compostTempC.toFixed(1)}°C`}
+          </span>
+        </div>
+        <p className="settings-note" style={{ marginTop: '0.4rem', fontSize: '0.78rem' }}>
+          {sensorExtras?.compostSanitized
+            ? 'Safe for field recycling. Pathogenic sclerotia and fungal spores in composted straw have been thermally inactivated.'
+            : 'Caution: If this compost contains diseased rice straw, apply to fields only after the core pile reaches ≥ 55°C to prevent re-inoculation.'}
+        </p>
       </div>
 
       {presentationScenarios.length > 0 && (

@@ -61,14 +61,16 @@ export const RULES = {
     moistureGate: { input: 'rhMorningPct', min: 80 }, // A10
     sources: ['Sri Lanka DOA: 16-36C, RH 86-100%', 'Review (Dasgupta & Chattopadhyay 1977): RH>90%, 24-30C', 'LMS/SU: leaf wetness 8-24 h', 'Wikipedia/Plantwise: drought + low soil nutrients', 'BAMIS: 28-30C, high RH, cloudy'],
     rules: [
-      { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 31.25,
-        steps: [{ gte: 90, pts: 31.25 }, { gte: 86, pts: 22.5 }, { gte: 80, pts: 10 }] },
-      { id: 'tempMean', input: 'tempMeanC', label: 'Mean temperature (C)', max: 31.25, // optimum 25-30; tolerated 16-36
-        steps: [{ gte: 25, lte: 30, pts: 31.25 }, { gte: 20, lt: 25, pts: 15 }, { gt: 30, lte: 36, pts: 15 }] },
-      { id: 'leafWet', input: 'leafWetnessHours', label: 'Leaf wetness (h/day)', max: 25,
-        steps: [{ gte: 8, pts: 25 }, { gte: 5, pts: 12.5 }] },
-      { id: 'sunshine', input: 'sunshineHours', label: 'Sunshine (h/day)', max: 12.5, // cloudy weather favours (BAMIS)
-        steps: [{ lt: 4, pts: 12.5 }, { lt: 6, pts: 6.25 }] },
+      { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 25,
+        steps: [{ gte: 90, pts: 25 }, { gte: 86, pts: 18 }, { gte: 80, pts: 10 }] },
+      { id: 'tempMean', input: 'tempMeanC', label: 'Mean temperature (C)', max: 25,
+        steps: [{ gte: 25, lte: 30, pts: 25 }, { gte: 20, lt: 25, pts: 14 }, { gt: 30, lte: 36, pts: 14 }] },
+      { id: 'leafWet', input: 'leafWetnessHours', label: 'Leaf wetness (h/day)', max: 20,
+        steps: [{ gte: 8, pts: 20 }, { gte: 5, pts: 10 }] },
+      { id: 'sunshine', input: 'sunshineHours', label: 'Sunshine (h/day)', max: 15,
+        steps: [{ lt: 4, pts: 15 }, { lt: 6, pts: 7.5 }] },
+      { id: 'soilDrought', input: 'soilMoisturePct', label: 'Soil drought stress (low moisture %)', max: 15,
+        steps: [{ lte: 35, pts: 15 }, { lte: 50, pts: 7.5 }] },
     ],
   },
 
@@ -78,13 +80,16 @@ export const RULES = {
     moistureGate: { input: 'rhMorningPct', min: 75 }, // A10
     sources: ['TNAU Agritech: RH 96-100%, 28-32C, high N, close spacing', 'IRRI Rice Knowledge Bank / Lucid: 28-32C, RH 85-100%', 'APS: 28-32C, RH>=95%, dense canopy, N overuse', 'Punjab (PK) pest-warning: 28-32C, RH 85-100%'],
     rules: [
-      { id: 'tempMean', input: 'tempMeanC', label: 'Mean temperature (C)', max: 37.5,
-        steps: [{ gte: 28, lte: 32, pts: 37.5 }, { gte: 25, lt: 28, pts: 18.75 }, { gt: 32, lte: 35, pts: 18.75 }] },
-      { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 37.5, // canopy RH tracks the HIGHER of the daily RH values
-        steps: [{ gte: 95, pts: 37.5 }, { gte: 85, pts: 25 }, { gte: 75, pts: 10 }] },
-      // ASSUMPTION: "frequent rain" approximated by total rain over the window (A6); we have no rainy-day count.
-      { id: 'rain', input: 'rainfallMm', label: 'Rain over window (mm)', max: 12.5, steps: [{ gte: 20, pts: 12.5 }, { gte: 5, pts: 6.25 }] },
-      { id: 'canopy', input: 'denseCanopy', label: 'Dense canopy / close spacing', max: 12.5, steps: [{ is: true, pts: 12.5 }] },
+      { id: 'tempMean', input: 'tempMeanC', label: 'Mean temperature (C)', max: 30,
+        steps: [{ gte: 28, lte: 32, pts: 30 }, { gte: 25, lt: 28, pts: 15 }, { gt: 32, lte: 35, pts: 15 }] },
+      { id: 'rhMorning', input: 'rhMorningPct', label: 'Morning RH (%)', max: 30,
+        steps: [{ gte: 95, pts: 30 }, { gte: 85, pts: 20 }, { gte: 75, pts: 10 }] },
+      { id: 'waterInput', input: 'rainfallMm', label: 'Water input (rain + irrigation, mm)', max: 15,
+        steps: [{ gte: 20, pts: 15 }, { gte: 5, pts: 7.5 }] },
+      { id: 'soilTemp', input: 'soilTempC', label: 'Field soil temp (sclerotial activation, C)', max: 15,
+        steps: [{ gte: 28, lte: 32, pts: 15 }, { gte: 25, lt: 28, pts: 8 }, { gt: 32, lte: 35, pts: 8 }] },
+      { id: 'canopy', input: 'denseCanopy', label: 'Dense canopy / close spacing', max: 10,
+        steps: [{ is: true, pts: 10 }] },
     ],
   },
 

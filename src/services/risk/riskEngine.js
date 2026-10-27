@@ -16,10 +16,25 @@ for (const [d, def] of Object.entries(RULES)) {
 /** Add derived inputs. Null stays null. */
 function derive(inp) {
   const both = inp.tempMinC !== null && inp.tempMaxC !== null;
+
+  // Combine rainfall and irrigation depth into total water input (mm)
+  const rain = inp.rainfallMm ?? null;
+  const irrig = inp.irrigationDepthMm ?? null;
+  const totalWaterMm = (rain !== null || irrig !== null)
+    ? (rain ?? 0) + (irrig ?? 0)
+    : null;
+
+  // Auto-confirm standing water if soil moisture probe confirms saturation (>= 85%)
+  const autoStandingWater = inp.standingWater !== null
+    ? inp.standingWater
+    : (inp.soilMoisturePct !== null && inp.soilMoisturePct >= 85 ? true : null);
+
   return {
     ...inp,
     tempMeanC: both ? (inp.tempMinC + inp.tempMaxC) / 2 : null,
     diurnalRangeC: both ? inp.tempMaxC - inp.tempMinC : null,
+    rainfallMm: totalWaterMm !== null ? totalWaterMm : inp.rainfallMm,
+    standingWater: autoStandingWater,
   };
 }
 

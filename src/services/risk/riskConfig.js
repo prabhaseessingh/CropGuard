@@ -77,6 +77,13 @@ export const CONFIG = Object.freeze({
       moderateThreshold: 1200,
       ratesMmPerHour: { light: 1.5, moderate: 4.0, heavy: 8.0 },
     },
+    soilMoistureProbe: {
+      airRaw: 3500,
+      waterRaw: 1400,
+      droughtThresholdPct: 35,
+      saturationThresholdPct: 85,
+    },
+    compostSanitizingTempC: 55,
     minHoursCoveredPerDay: 20,
   },
 

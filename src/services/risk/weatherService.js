@@ -111,6 +111,13 @@ export function fuse(api, sensor) {
   }
   out.rhUncertain = rhUncertain;
 
+  // (5) Soil parameters: strictly from sensor
+  out.soilTempC = sensor.soilTempC ?? null;
+  provenance.soilTempC = out.soilTempC !== null ? 'sensor' : null;
+
+  out.soilMoisturePct = sensor.soilMoisturePct ?? null;
+  provenance.soilMoisturePct = out.soilMoisturePct !== null ? 'sensor' : null;
+
   return { features: out, provenance };
 }
 

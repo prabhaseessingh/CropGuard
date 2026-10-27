@@ -58,12 +58,12 @@ const dmWater = mildewWater.find(r => r.disease === 'downy_mildew');
 assert('downy_mildew score >29 with standing water', dmWater?.score > 29, true);
 
 // ── Sheath blight: denseCanopy=true adds 12.5 pts vs null ─────────────────────
-console.log('\n[7] Sheath blight: denseCanopy adds 12.5 pts');
+console.log('\n[7] Sheath blight: denseCanopy adds 10 pts');
 const sheathBase = { tempMinC: 26, tempMaxC: 32, rhMorningPct: 96, rainfallMm: 25 };
 const sbNoCanopy = calculateAllRisks({ ...sheathBase, denseCanopy: false }).find(r => r.disease === 'sheath_blight');
 const sbCanopy   = calculateAllRisks({ ...sheathBase, denseCanopy: true  }).find(r => r.disease === 'sheath_blight');
 const diff = (sbCanopy?.score ?? 0) - (sbNoCanopy?.score ?? 0);
-approx('denseCanopy adds ~12.5 pts to sheath_blight', diff, 12.5, 1.5);
+approx('denseCanopy adds ~10 pts to sheath_blight', diff, 10, 1.5);
 
 // ── Cultivar multiplier ────────────────────────────────────────────────────────
 // Use a moderate-RH input so scores don't all clamp to 100 before we can compare them.
@@ -145,6 +145,35 @@ const onlineInput = {
 };
 const onlineBlast = calculateAllRisks(onlineInput).find(r => r.disease === 'rice_blast');
 assert('full live data yields full confidence', onlineBlast?.confidence, CONFIDENCE.FULL);
+
+// ── Soil Drought Stress (Brown Spot) ─────────────────────────────────────────
+console.log('\n[15] Brown spot: soil drought stress (low moisture %)');
+const bsBase = { tempMinC: 26, tempMaxC: 30, rhMorningPct: 90, leafWetnessHours: 8, sunshineHours: 3 };
+const bsMoist = calculateAllRisks({ ...bsBase, soilMoisturePct: 70 }).find(r => r.disease === 'brown_spot');
+const bsDry   = calculateAllRisks({ ...bsBase, soilMoisturePct: 25 }).find(r => r.disease === 'brown_spot');
+const bsDiff = (bsDry?.score ?? 0) - (bsMoist?.score ?? 0);
+approx('soil drought adds 15 pts to brown_spot', bsDiff, 15, 1.5);
+
+// ── Soil Temperature (Sheath Blight) ──────────────────────────────────────────
+console.log('\n[16] Sheath blight: soil temperature sclerotial activation (28-32C)');
+const sbSoilCold = calculateAllRisks({ ...sheathBase, soilTempC: 18 }).find(r => r.disease === 'sheath_blight');
+const sbSoilWarm = calculateAllRisks({ ...sheathBase, soilTempC: 29 }).find(r => r.disease === 'sheath_blight');
+const sbTempDiff = (sbSoilWarm?.score ?? 0) - (sbSoilCold?.score ?? 0);
+approx('optimal soil temp (28-32C) adds 15 pts to sheath_blight', sbTempDiff, 15, 1.5);
+
+// ── Water Flow + Rainfall Combination ─────────────────────────────────────────
+console.log('\n[17] Water input: combining rainfall + irrigation depth');
+// Sheath blight has waterInput steps: >=20mm (15pts), >=5mm (7.5pts)
+// 5mm rain alone hits only the 7.5pts step
+const sbRainOnly = calculateAllRisks({ tempMinC: 28, tempMaxC: 32, rhMorningPct: 95, rainfallMm: 5, irrigationDepthMm: 0 }).find(r => r.disease === 'sheath_blight');
+// 5mm rain + 15mm irrigation = 20mm total water depth hits the 15pts step
+const sbRainPlusIrrig = calculateAllRisks({ tempMinC: 28, tempMaxC: 32, rhMorningPct: 95, rainfallMm: 5, irrigationDepthMm: 15 }).find(r => r.disease === 'sheath_blight');
+assert('irrigation depth combines with rain to increase water score', sbRainPlusIrrig?.score > sbRainOnly?.score, true);
+
+// ── Saturated Soil Auto-Confirms Standing Water (Downy Mildew) ───────────────
+console.log('\n[18] Saturated soil moisture auto-satisfies Downy Mildew gate');
+const dmSaturatedSoil = calculateAllRisks({ tempMinC: 20, tempMaxC: 28, rhMorningPct: 92, rainfallMm: 30, leafWetnessHours: 10, standingWater: null, soilMoisturePct: 90 }).find(r => r.disease === 'downy_mildew');
+assert('soil moisture >= 85% auto-confirms standing water (>29 score)', dmSaturatedSoil?.score > 29, true);
 
 // ── Summary ───────────────────────────────────────────────────────────────────
 console.log(`\n${'─'.repeat(50)}`);
