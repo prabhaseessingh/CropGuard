@@ -1,8 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  addSensorData,
   clearSensorHistoryAndRiskScores,
   getCachedRiskScores,
   getSensorDataHistory,
@@ -17,14 +16,18 @@ import { RULES } from '../services/risk/riskRules.js';
 import { CONFIG } from '../services/risk/riskConfig.js';
 import { getConditions } from '../services/risk/weatherService.js';
 import { toRiskScoreRecords } from '../services/risk/riskContract.js';
-import { parseNodePayload } from '../services/risk/sensorAdapter.js';
 import Icon from '../components/Icon';
 import { PRESENTATION_RISK_SCORES, PRESENTATION_SCENARIOS } from '../services/presentationData';
+import {
+  isBleConnected,
+  getLatestReading,
+  subscribeBleState,
+  connectBleNode,
+  disconnectBleNode,
+  registerIrrigationTracker,
+  SAMPLE_INTERVAL_MS,
+} from '../services/bleService';
 
-// Preserved exactly -- must match the hardware sensor firmware's advertised service.
-const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
-const CHARACTERISTIC_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
-const SAMPLE_INTERVAL_MS = 72 * 60 * 1000; // 20 scheduled samples per day
 const DEFAULT_FARM_LOCATION = { lat: 29.9695, lon: 76.8783, name: 'Northern Agricultural Belt' };
 
 const BAND_COLOR = {
@@ -87,8 +90,8 @@ function RiskScore() {
   const navigate = useNavigate();
   const [riskScores, setRiskScores] = useState([]);
   const [expanded, setExpanded] = useState(null);
-  const [sensorReading, setSensorReading] = useState(null);
-  const [sensorConnected, setSensorConnected] = useState(false);
+  const [sensorReading, setSensorReading] = useState(() => getLatestReading());
+  const [sensorConnected, setSensorConnected] = useState(() => isBleConnected());
   const [statusText, setStatusText] = useState('');
   const [riskStatus, setRiskStatus] = useState('Initializing crop disease risk analysis...');
   const [riskNotes, setRiskNotes] = useState([]);
@@ -99,8 +102,6 @@ function RiskScore() {
   const [hasAutoPromptedLoc, setHasAutoPromptedLoc] = useState(false);
 
   // Hardware & Field condition state
-  const bleSessionRef = useRef(null);
-  const lastSensorSampleAtRef = useRef(0);
   const [standingWater, setStandingWater] = useState(null);
   const [denseCanopy, setDenseCanopy] = useState(null);
   const [fieldArea, setFieldArea] = useState('');
@@ -244,6 +245,33 @@ function RiskScore() {
     }
   }
 
+  // Subscribe to singleton BLE service updates & irrigation tracker
+  useEffect(() => {
+    const unsubscribeBle = subscribeBleState(({ isConnected, reading }) => {
+      setSensorConnected(isConnected);
+      if (reading) setSensorReading(reading);
+    });
+
+    registerIrrigationTracker((flowLpm) => {
+      setIrrigationSession((session) => {
+        if (!session || session.stoppedAt) return session;
+        const now = Date.now();
+        const dt = session.lastPacketAt ? Math.min((now - session.lastPacketAt) / 1000, 30) : 5;
+        const addedLitres = (flowLpm / 60) * dt;
+        return {
+          ...session,
+          flowLitreSeconds: session.flowLitreSeconds + addedLitres,
+          lastPacketAt: now,
+        };
+      });
+    });
+
+    return () => {
+      unsubscribeBle();
+      registerIrrigationTracker(null);
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     const refresh = () => { if (active) recalculateFromSensorHistory(); };
@@ -259,8 +287,6 @@ function RiskScore() {
         fetchIpLocationFallback('auto-init');
       }
 
-      const savedSampleAt = Number(await getPreference('riskLastSensorSampleAt')) || 0;
-      lastSensorSampleAtRef.current = savedSampleAt;
       refresh();
     }
 
@@ -288,13 +314,6 @@ function RiskScore() {
       window.removeEventListener('offline', onNetworkChange);
       window.clearInterval(refreshTimer);
       window.clearInterval(irrigationClock);
-      const session = bleSessionRef.current;
-      if (session) {
-        session.characteristic.removeEventListener('characteristicvaluechanged', session.onValue);
-        session.device.removeEventListener('gattserverdisconnected', session.onDisconnect);
-        if (session.device.gatt.connected) session.device.gatt.disconnect();
-        bleSessionRef.current = null;
-      }
     };
   }, []);
 
@@ -370,8 +389,6 @@ function RiskScore() {
     const confirmed = window.confirm('Clear all locally saved sensor readings and their cached risk scores? This will not clear scans or other app data.');
     if (!confirmed) return;
     await clearSensorHistoryAndRiskScores();
-    lastSensorSampleAtRef.current = 0;
-    await setPreference('riskLastSensorSampleAt', 0);
     setSensorReading(null);
     setStatusText('Saved sensor readings cleared.');
     recalculateFromSensorHistory();
@@ -392,93 +409,19 @@ function RiskScore() {
     setStatusText('Irrigation measurement stopped. The total is an estimate from received flow samples.');
   }
 
-  async function disconnectFromNode() {
-    const session = bleSessionRef.current;
-    if (!session) return;
-    bleSessionRef.current = null;
-    session.characteristic.removeEventListener('characteristicvaluechanged', session.onValue);
-    session.device.removeEventListener('gattserverdisconnected', session.onDisconnect);
-    try { await session.characteristic.stopNotifications(); } catch { /* disconnect may already have stopped notifications */ }
-    if (session.device.gatt.connected) session.device.gatt.disconnect();
-    setSensorConnected(false);
-    setStatusText('Sensor disconnected. Saved readings remain on this device.');
-  }
-
   const connectToNode = async () => {
-    if (bleSessionRef.current) {
-      await disconnectFromNode();
+    if (isBleConnected()) {
+      await disconnectBleNode();
+      setStatusText('Sensor disconnected. Saved readings remain on this device.');
       return;
     }
 
-    let device;
     try {
       setStatusText('Connecting to sensor and starting live readings...');
-      setSensorReading(null);
-      if (!navigator.bluetooth) {
-        throw new Error('Bluetooth is unavailable. Open this page in a browser/device that supports Web Bluetooth over HTTPS or localhost.');
-      }
-
-      device = await navigator.bluetooth.requestDevice({
-        filters: [{ namePrefix: 'CropGuard-ESP32', services: [SERVICE_UUID] }],
+      await connectBleNode({
+        onStatus: setStatusText,
       });
-      const server = await device.gatt.connect();
-      const service = await server.getPrimaryService(SERVICE_UUID);
-      const characteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
-      const savedSampleAt = Number(await getPreference('riskLastSensorSampleAt')) || 0;
-      lastSensorSampleAtRef.current = savedSampleAt;
-      const onDisconnect = () => {
-        const session = bleSessionRef.current;
-        if (!session || session.device !== device) return;
-        session.characteristic.removeEventListener('characteristicvaluechanged', session.onValue);
-        device.removeEventListener('gattserverdisconnected', onDisconnect);
-        bleSessionRef.current = null;
-        setSensorConnected(false);
-        setStatusText('Sensor disconnected. Reconnect to resume live readings.');
-      };
-
-      const onValue = async (event) => {
-        try {
-          const value = new TextDecoder().decode(event.target.value);
-          const parsed = parseNodePayload(value);
-          setSensorReading(parsed);
-
-          // Track irrigation flow volume if an irrigation session is currently running
-          if (parsed.flow_lpm != null && parsed.flow_lpm > 0) {
-            setIrrigationSession((session) => {
-              if (!session || session.stoppedAt) return session;
-              const now = Date.now();
-              const dt = session.lastPacketAt ? Math.min((now - session.lastPacketAt) / 1000, 30) : 5;
-              const addedLitres = (parsed.flow_lpm / 60) * dt;
-              return {
-                ...session,
-                flowLitreSeconds: session.flowLitreSeconds + addedLitres,
-                lastPacketAt: now,
-              };
-            });
-          }
-
-          const now = Date.now();
-          if (now - lastSensorSampleAtRef.current >= SAMPLE_INTERVAL_MS) {
-            lastSensorSampleAtRef.current = now;
-            await addSensorData(parsed);
-            await setPreference('riskLastSensorSampleAt', now);
-            setStatusText(`Reading saved. Live stream active (${new Date().toLocaleTimeString()}).`);
-          } else {
-            const nextSampleInMinutes = Math.max(1, Math.round((SAMPLE_INTERVAL_MS - (now - lastSensorSampleAtRef.current)) / 60000));
-            setStatusText(`Live stream active. Next saved history point in ~ ${nextSampleInMinutes} min.`);
-          }
-        } catch (error) {
-          console.error('Failed to parse sensor characteristics value:', error);
-          setStatusText('Received a sensor packet that could not be read.');
-        }
-      };
-
-      characteristic.addEventListener('characteristicvaluechanged', onValue);
-      device.addEventListener('gattserverdisconnected', onDisconnect);
-      bleSessionRef.current = { device, characteristic, onValue, onDisconnect };
-      await characteristic.startNotifications();
-      setSensorConnected(true);
-      setStatusText('Connected. Waiting for the sensor hardware notification stream...');
+      recalculateFromSensorHistory();
     } catch (error) {
       console.error('Failed to connect to sensor node:', error);
       const message = error instanceof Error ? error.message : String(error);
@@ -487,9 +430,6 @@ function RiskScore() {
       } else {
         setStatusText(message || 'Could not read the sensor message.');
       }
-      if (device?.gatt?.connected) device.gatt.disconnect();
-      bleSessionRef.current = null;
-      setSensorConnected(false);
     }
   };
 
@@ -866,23 +806,7 @@ function RiskScore() {
         </div>
       )}
 
-      {/* 6. Sequential Next Step Banner: DETECT -> PREDICT */}
-      <div className="next-step-card">
-        <span className="next-step-badge">
-          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
-        </span>
-        <div className="next-step-title">
-          {t('next_to_predict_title', { defaultValue: 'Confirm with Leaf Photo (PREDICT)' })}
-        </div>
-        <div className="next-step-desc">
-          {t('next_to_predict_desc', { defaultValue: 'Take or upload a close-up photo of the suspected rice leaf. The offline vision AI model will confirm disease presence.' })}
-        </div>
-        <Link to="/camera" className="next-step-btn">
-          <Icon name="camera" size={19} /> {t('proceed_to_step_2', { defaultValue: 'Confirm with Leaf Photo →' })}
-        </Link>
-      </div>
-
-      {/* 7. Collapsible Dev & Agronomic References Panel */}
+      {/* 6. Collapsible Dev & Agronomic References Panel (PLACED ABOVE SCAN A LEAF) */}
       <div className="card" style={{ marginTop: '1rem' }}>
         <button
           type="button"
@@ -938,6 +862,22 @@ function RiskScore() {
             )}
           </div>
         )}
+      </div>
+
+      {/* 7. Sequential Next Step Banner: DETECT -> PREDICT (SCAN A LEAF) */}
+      <div className="next-step-card">
+        <span className="next-step-badge">
+          {t('next_step_badge', { defaultValue: 'Next in Farm Cycle' })}
+        </span>
+        <div className="next-step-title">
+          {t('next_to_predict_title', { defaultValue: 'Confirm with Leaf Photo (PREDICT)' })}
+        </div>
+        <div className="next-step-desc">
+          {t('next_to_predict_desc', { defaultValue: 'Take or upload a close-up photo of the suspected rice leaf. The offline vision AI model will confirm disease presence.' })}
+        </div>
+        <Link to="/camera" className="next-step-btn">
+          <Icon name="camera" size={19} /> {t('proceed_to_step_2', { defaultValue: 'Confirm with Leaf Photo →' })}
+        </Link>
       </div>
 
       {/* 8. Guided Pop-up Modal: Confirm Disease Outbreak via Vision AI */}
