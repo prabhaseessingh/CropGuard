@@ -434,10 +434,22 @@ function RiskScore() {
   };
 
   return (
-    <div className="page-container">
-      <div className="page-header">
-        <h1 className="page-title">{t('risk_title', { defaultValue: t('risk_analysis', { defaultValue: 'Disease Risk Analysis' }) })}</h1>
-        <p className="page-subtitle">{t('risk_subtitle')}</p>
+    <div className="page page-enter risk-page">
+      <div className="stage-header-bar">
+        <div className="step-tracker-pill step-tracker-detect">
+          <Icon name="sensor" size={14} /> {t('step_1_detect', { defaultValue: '1 DETECT: MICRO-CLIMATE' })}
+        </div>
+        <Link to="/" className="stage-nav-link">
+          {t('farm_cycle_link', { defaultValue: '← Farm Cycle' })}
+        </Link>
+      </div>
+
+      <div className="prevention-hero">
+        <div className="prevention-kicker">
+          <Icon name="sensor" size={17} /> {t('detect_kicker', { defaultValue: 'CONTINUOUS MICRO-CLIMATE SENSING' })}
+        </div>
+        <h1>{t('risk_title', { defaultValue: 'Disease Risk Analysis' })}</h1>
+        <p>{t('risk_subtitle', { defaultValue: 'Continuous sensor telemetry and agromet forecasts monitor outbreak conditions in real time.' })}</p>
       </div>
 
       {/* 1. Disease Outbreak Risks (Farmer priority #1) */}
@@ -450,7 +462,7 @@ function RiskScore() {
             {t('risk_data_unavailable_title', { defaultValue: 'Micro-climate Telemetry Required' })}
           </div>
           <p style={{ fontSize: '0.88rem', color: 'var(--ink-muted)', maxWidth: '420px', margin: '0 auto 1rem', lineHeight: 1.5 }}>
-            {riskStatus}
+            {t('risk_empty_state_prompt', { defaultValue: 'Micro-climate telemetry is required to evaluate disease outbreak probabilities. Pair your on-farm sensor node via Bluetooth to stream live telemetry.' })}
           </p>
           <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
             <button
@@ -477,16 +489,7 @@ function RiskScore() {
       )}
 
       {riskScores.length > 0 && (
-        <div style={{ marginTop: '0.5rem' }}>
-          <p style={{ fontSize: '0.84rem', color: 'var(--ink-muted)', marginBottom: '0.6rem' }}>
-            {riskStatus}
-          </p>
-          {riskNotes && riskNotes.length > 0 && (
-            <div style={{ fontSize: '0.78rem', color: 'var(--ink-muted)', marginBottom: '0.6rem' }}>
-              {riskNotes.join(' • ')}
-            </div>
-          )}
-
+        <div>
           <div className="risk-score-list" style={{ display: 'grid', gap: '0.75rem' }}>
             {riskScores.map((r) => {
               const diseaseKey = `disease_${r.disease}`;
@@ -829,6 +832,14 @@ function RiskScore() {
                 <div>Total rows: {sensorDiagnostics.totalRows} | Usable rows: {sensorDiagnostics.usableRows}</div>
                 <div>Status: {sensorDiagnostics.usable ? '✅ Telemetry Qualified' : '❌ Telemetry Incomplete'}</div>
               </div>
+            )}
+
+            <div style={{ fontWeight: 600, marginTop: '0.6rem', marginBottom: '0.2rem' }}>Calculation Provenance:</div>
+            <p style={{ color: 'var(--ink-muted)', margin: '0 0 0.4rem 0' }}>{riskStatus}</p>
+            {riskNotes && riskNotes.length > 0 && (
+              <ul style={{ paddingLeft: '1.2rem', margin: '0.3rem 0 0.6rem 0', color: 'var(--ink-muted)', lineHeight: 1.4 }}>
+                {riskNotes.map((note, idx) => <li key={idx}>{note}</li>)}
+              </ul>
             )}
 
             <button
