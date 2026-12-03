@@ -633,7 +633,7 @@ function RiskScore() {
             style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
           >
             <Icon name="sensor" size={17} />
-            {sensorConnected ? t('sensor_stream_active', { defaultValue: 'Disconnect Sensor Node' }) : t('connect_sensor_node_cta', { defaultValue: 'Connect Sensor Node' })}
+            {sensorConnected ? t('disconnect_sensor_node', { defaultValue: 'Disconnect Sensor Node' }) : t('connect_sensor_node_cta', { defaultValue: 'Connect Sensor Node' })}
           </button>
 
           <button
